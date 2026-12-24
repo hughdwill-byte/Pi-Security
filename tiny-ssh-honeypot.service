@@ -1,0 +1,20 @@
+[Unit]
+Description=Tiny SSH honeypot
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/tiny-ssh-honeypot -addr :22
+Restart=always
+RestartSec=5
+# Throwaway unprivileged user; may bind port 22 and write only its state directory.
+DynamicUser=yes
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+StateDirectory=tiny-ssh-honeypot
+StateDirectoryMode=0700
+WorkingDirectory=%S/tiny-ssh-honeypot
+ProtectHome=yes
+PrivateDevices=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"log/slog"
 	"net"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -51,5 +53,37 @@ func TestHoneypot(t *testing.T) {
 	}
 	if len(out) > 2000 {
 		t.Errorf("oversized password not truncated: %d bytes", len(out))
+	}
+}
+
+func TestDashboard(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log")
+	if err := os.WriteFile(path, []byte("old\nnew\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := dashboard(path)
+	for _, c := range []struct {
+		host, path, rng string
+		code            int
+		body            string
+	}{
+		{"localhost:8080", "/", "", 200, "<!doctype html>"},
+		{"127.0.0.1:8080", "/log", "bytes=4-", 206, "new\n"},
+		{"[::1]:8080", "/log", "bytes=-4000000", 206, "old\nnew\n"},
+		{"localhost:8080", "/log", "bytes=8-", 416, ""},
+		{"localhost:8080", "/host_key", "", 404, ""},
+		{"evil.example:8080", "/log", "", 403, ""},
+		{"203.0.113.9:8080", "/log", "", 403, ""},
+	} {
+		r := httptest.NewRequest("GET", c.path, nil)
+		r.Host = c.host
+		if c.rng != "" {
+			r.Header.Set("Range", c.rng)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != c.code || !strings.HasPrefix(w.Body.String(), c.body) {
+			t.Errorf("%s%s: got %d %.40q", c.host, c.path, w.Code, w.Body)
+		}
 	}
 }

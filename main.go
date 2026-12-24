@@ -4,6 +4,7 @@ package main
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	_ "embed"
 	"encoding/pem"
 	"errors"
 	"flag"
@@ -11,6 +12,7 @@ import (
 	"log"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"time"
 
@@ -94,9 +96,42 @@ func serve(ln net.Listener, cfg *ssh.ServerConfig, l *slog.Logger) error {
 	}
 }
 
+//go:embed dashboard.html
+var dashboardHTML []byte
+
+// dashboard serves the page and the raw log. The log holds passwords, so only
+// loopback Host names are answered: that blocks DNS rebinding and accidental
+// exposure. Reach it from elsewhere with ssh -L.
+func dashboard(logPath string) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'")
+		w.Write(dashboardHTML)
+	})
+	mux.HandleFunc("GET /log", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		http.ServeFile(w, r, logPath) // handles the page's Range requests
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, err := net.SplitHostPort(r.Host)
+		if err != nil {
+			host = r.Host
+		}
+		if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+			http.Error(w, "open the dashboard via localhost", http.StatusForbidden)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
 func main() {
 	addr := flag.String("addr", ":2222", "listen address")
 	keyPath := flag.String("key", "host_key", "host key file, created if missing")
+	logPath := flag.String("log", "attempts.jsonl", "log file, appended to")
+	httpAddr := flag.String("http", "127.0.0.1:8080", "dashboard address, empty to disable")
 	flag.Parse()
 
 	key, err := hostKey(*keyPath)
@@ -107,6 +142,19 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	l := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	f, err := os.OpenFile(*logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		log.Fatal(err)
+	}
+	l := slog.New(slog.NewJSONHandler(f, nil))
+	log.Printf("honeypot on %s, logging to %s", ln.Addr(), *logPath)
+	if *httpAddr != "" {
+		web, err := net.Listen("tcp", *httpAddr)
+		if err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("dashboard on http://%s", web.Addr())
+		go func() { log.Fatal(http.Serve(web, dashboard(*logPath))) }()
+	}
 	log.Fatal(serve(ln, newConfig(key, l), l))
 }

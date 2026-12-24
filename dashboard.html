@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>SSH honeypot</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#f9f9f9, #0b0b0b); --surface: light-dark(#fff, #191919);
+  --ink: light-dark(#191919, #efefef); --ink2: light-dark(#666, #9c9c9c);
+  --grid: light-dark(#e7e7e7, #303030); --axis: light-dark(#c2c2c2, #474747);
+  --series: light-dark(#257de0, #338ced);
+}
+* { box-sizing: border-box }
+body { margin: 0 auto; max-width: 1100px; padding: 24px 16px; background: var(--page); color: var(--ink); font: 14px/1.45 system-ui, sans-serif }
+header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: baseline; margin-bottom: 16px }
+h1 { font-size: 20px; margin: 0 } h2 { font-size: 14px; margin: 0 0 12px }
+#status, .label, th, .axis { color: var(--ink2) }
+.grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); margin: 12px 0 }
+section { background: var(--surface); border-radius: 8px; padding: 16px; min-width: 0; margin-bottom: 12px }
+.grid section { margin: 0 }
+.value { font-size: 24px; font-weight: 600 }
+#plot { position: relative; height: 180px; display: flex; border-bottom: 1px solid var(--axis); margin-left: 44px;
+  background: linear-gradient(var(--grid), var(--grid)) 0 0/100% 1px no-repeat, linear-gradient(var(--grid), var(--grid)) 0 50%/100% 1px no-repeat }
+.col { flex: 1; display: flex; align-items: end; justify-content: center; padding: 0 1px }
+.col i { width: 100%; max-width: 24px; background: var(--series); border-radius: 4px 4px 0 0 }
+.col.on { background: color-mix(in srgb, var(--ink) 8%, transparent) }
+.tick { position: absolute; right: calc(100% + 8px); transform: translateY(-50%); font-variant-numeric: tabular-nums }
+.axis { font-size: 12px } #x { display: flex; justify-content: space-between; margin: 6px 0 12px 44px }
+#tip { position: absolute; bottom: 100%; transform: translateX(-50%); background: var(--ink); color: var(--surface); padding: 4px 8px; border-radius: 4px; white-space: nowrap; pointer-events: none; font-size: 12px }
+table { width: 100%; border-collapse: collapse }
+th { text-align: left; font-weight: 400 } th, td { padding: 4px 12px 4px 0; vertical-align: top; overflow-wrap: anywhere }
+tr + tr td { border-top: 1px solid var(--grid) }
+.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; padding-right: 0; width: 1% }
+.scroll { overflow-x: auto } #recent { min-width: 640px } #recent td:first-child { white-space: nowrap }
+.bar { height: 4px; background: var(--series); border-radius: 0 4px 4px 0; margin-top: 2px }
+</style>
+<header>
+  <h1>SSH honeypot</h1>
+  <label>Show <select id="range">
+    <option value="3600000">last hour</option>
+    <option value="86400000" selected>last 24 hours</option>
+    <option value="604800000">last 7 days</option>
+    <option value="0">everything loaded</option>
+  </select></label>
+  <span id="status" role="status">Loading…</span>
+</header>
+<div class="grid">
+  <section><div class="label">Login attempts</div><div class="value" id="logins">0</div></section>
+  <section><div class="label">Connections</div><div class="value" id="conns">0</div></section>
+  <section><div class="label">Source addresses</div><div class="value" id="ips">0</div></section>
+  <section><div class="label">Latest attempt</div><div class="value" id="last">None</div></section>
+</div>
+<section>
+  <h2 id="title">Login attempts</h2>
+  <div id="plot" tabindex="0" role="img" aria-label="Login attempts over time. Use the left and right arrow keys to read values, or open the table below."></div>
+  <div id="x" class="axis"><span id="from"></span><span id="to"></span></div>
+  <details><summary>Show as table</summary><table><thead><tr><th>Starting<th class="num">Attempts</thead><tbody id="buckets"></tbody></table></details>
+</section>
+<div class="grid">
+  <section><h2>Top addresses</h2><table id="topip"></table></section>
+  <section><h2>Top usernames</h2><table id="topuser"></table></section>
+  <section><h2>Top passwords</h2><table id="toppw"></table></section>
+</div>
+<section><h2>Latest 50 login attempts</h2><div class="scroll"><table id="recent">
+  <thead><tr><th>Time<th>Address<th>Username<th>Password or key<th>Client</thead><tbody></tbody></table></div></section>
+<script type="module">
+// Everything in the log is attacker-controlled: only ever insert it with textContent.
+const TAIL = 4e6, KEEP = 50000; // ponytail: shows the newest 4 MB of log; use a database if you need more
+const $ = id => document.getElementById(id)
+const el = (tag, text, cls) => Object.assign(document.createElement(tag), {textContent: text ?? '', className: cls ?? ''})
+const row = (...cells) => { const r = el('tr'); r.append(...cells); return r }
+const num = n => n.toLocaleString()
+const when = t => new Date(t).toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'})
+const M = 60000, STEPS = [M, 5*M, 15*M, 60*M, 360*M, 1440*M, 10080*M]
+let events = [], offset = null, clipped = false, buckets = [], hover = -1
+
+async function poll() {
+  try {
+    // First the tail, then only the bytes added since.
+    const r = await fetch('/log', {cache: 'no-store', headers: {Range: offset === null ? `bytes=-${TAIL}` : `bytes=${offset}-`}})
+    const cr = r.headers.get('Content-Range') ?? ''
+    if (r.status === 416) {
+      if (+cr.split('/')[1] < offset) { offset = null; events = [] } // log was truncated: start over
+    } else if (!r.ok) throw Error(r.status)
+    else {
+      const start = r.status === 206 ? +cr.match(/\d+/)[0] : 0
+      if (offset === null) clipped = start > 0
+      if (r.status === 200) events = [] // whole file sent: it is empty, or was just emptied
+      const bytes = new Uint8Array(await r.arrayBuffer())
+      const end = bytes.lastIndexOf(10) + 1 // leave a half-written line for next time
+      offset = start + end
+      for (const line of new TextDecoder().decode(bytes.subarray(0, end)).split('\n')) {
+        try {
+          const e = JSON.parse(line)
+          if (!e.remote) continue
+          e.t = Date.parse(e.time)
+          e.ip = e.remote.slice(0, e.remote.lastIndexOf(':')).replace(/[[\]]/g, '')
+          events.push(e)
+        } catch {} // blank, or the cut-off first line of the tail
+      }
+      if (events.length > KEEP) { events = events.slice(-KEEP); clipped = true }
+    }
+    $('status').textContent = 'Live, updated ' + new Date().toLocaleTimeString() + (clipped ? '. Older entries are only in the log file.' : '')
+    render()
+  } catch (e) {
+    $('status').textContent = 'Not updating: cannot reach the honeypot. Is it still running?'
+  }
+  setTimeout(poll, 3000)
+}
+
+function top(id, values) {
+  const counts = new Map()
+  for (const v of values) counts.set(v, (counts.get(v) ?? 0) + 1)
+  const rows = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 10)
+  $(id).replaceChildren(...rows.map(([v, n]) => {
+    const name = el('td', v || '(empty)'), bar = el('div', '', 'bar')
+    bar.style.width = 100 * n / rows[0][1] + '%'
+    name.append(bar)
+    return row(name, el('td', num(n), 'num'))
+  }))
+  if (!rows.length) $(id).append(row(el('td', 'Nothing yet', 'label')))
+}
+
+function render() {
+  const now = Date.now()
+  const span = +$('range').value || Math.max(now - (events[0]?.t ?? now), 60*M)
+  const step = STEPS.find(s => span / s <= 60) ?? Math.ceil(span / 60 / 1440 / M) * 1440 * M
+  const n = Math.ceil(span / step) + (+$('range').value ? 0 : 1)
+  const start = (Math.floor(now / step) + 1 - n) * step
+  const seen = events.filter(e => e.t >= start), logins = seen.filter(e => e.msg === 'login')
+
+  $('logins').textContent = num(logins.length)
+  $('conns').textContent = num(seen.filter(e => e.msg === 'connect').length)
+  $('ips').textContent = num(new Set(seen.map(e => e.ip)).size)
+  $('last').textContent = logins.length ? when(logins.at(-1).t) : 'None'
+
+  buckets = Array.from({length: n}, (_, i) => ({t: start + i * step, n: 0}))
+  for (const e of logins) buckets[Math.min(n - 1, Math.floor((e.t - start) / step))].n++
+  const peak = Math.max(2, ...buckets.map(b => b.n)), mag = 10 ** Math.floor(Math.log10(peak))
+  const max = [1, 2, 4, 6, 8, 10].map(k => k * mag).find(k => k >= peak && k % 2 === 0)
+  const unit = step < 60*M ? `${step / M} min` : step < 1440*M ? `${step / 60 / M} h` : `${step / 1440 / M} d`
+  $('title').textContent = `Login attempts per ${unit}`
+  $('plot').replaceChildren(...buckets.map(b => {
+    const c = el('div', '', 'col'), bar = el('i')
+    bar.style.height = 100 * b.n / max + '%'
+    c.append(bar)
+    return c
+  }), ...[max, max / 2, 0].map((v, i) => {
+    const t = el('span', num(v), 'tick axis')
+    t.style.top = i * 50 + '%'
+    return t
+  }))
+  $('from').textContent = when(start); $('to').textContent = 'now'
+  $('buckets').replaceChildren(...buckets.filter(b => b.n).reverse().map(b => row(el('td', when(b.t)), el('td', num(b.n), 'num'))))
+  tip()
+
+  top('topip', logins.map(e => e.ip))
+  top('topuser', logins.map(e => e.user))
+  top('toppw', logins.filter(e => 'password' in e).map(e => e.password))
+  $('recent').tBodies[0].replaceChildren(...logins.slice(-50).reverse().map(e =>
+    row(el('td', new Date(e.t).toLocaleString()), el('td', e.ip), el('td', e.user), el('td', e.password ?? e.pubkey), el('td', e.client))))
+}
+
+function tip() {
+  $('tip')?.remove()
+  document.querySelector('.col.on')?.classList.remove('on')
+  const b = buckets[hover]
+  if (!b) return
+  $('plot').children[hover].classList.add('on')
+  const t = el('div', `${num(b.n)} attempts, from ${when(b.t)}`)
+  t.id = 'tip'; t.setAttribute('role', 'status')
+  t.style.left = Math.min(88, Math.max(12, 100 * (hover + .5) / buckets.length)) + '%'
+  $('plot').append(t)
+}
+$('plot').onpointermove = e => {
+  const r = $('plot').getBoundingClientRect()
+  hover = Math.min(buckets.length - 1, Math.max(0, Math.floor((e.clientX - r.left) / r.width * buckets.length))); tip()
+}
+$('plot').onpointerleave = $('plot').onblur = () => { hover = -1; tip() }
+$('plot').onkeydown = e => {
+  const d = {ArrowLeft: -1, ArrowRight: 1}[e.key]
+  if (!d) return
+  e.preventDefault()
+  hover = hover < 0 ? buckets.length - 1 : Math.min(buckets.length - 1, Math.max(0, hover + d)); tip()
+}
+$('range').onchange = render
+poll()
+</script>
+</html>
