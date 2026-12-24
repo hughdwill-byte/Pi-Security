@@ -116,24 +116,41 @@ const isApple = /iP(hone|ad|od)/.test(navigator.userAgent) || navigator.platform
 const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone
 let subscribed = false
 
+let worker // kept ready, because phones only allow subscribing straight after a tap
+
 async function checkPush() {
   if (!canPush) return
-  const s = await (await navigator.serviceWorker.ready).pushManager.getSubscription()
+  worker = await navigator.serviceWorker.ready
+  const s = await worker.pushManager.getSubscription()
   subscribed = !!s && Notification.permission === 'granted' && store.get('push') === s.endpoint
   if (data) render()
 }
 async function turnOn() {
   if (demo) return toast('Connect your own Pi first.')
-  if (await Notification.requestPermission() !== 'granted') return toast("Notifications are blocked. Allow them for this app in your device's settings.")
+  if (!worker) return toast('The app is still starting. Try again in a few seconds.')
+  const options = {userVisibleOnly: true, applicationServerKey: unb64(data.push)}
+  let step = 'asking permission'
   try {
-    const push = (await navigator.serviceWorker.ready).pushManager
-    await (await push.getSubscription())?.unsubscribe()
-    const s = await push.subscribe({userVisibleOnly: true, applicationServerKey: unb64(data.push)})
+    if (Notification.permission !== 'granted') {
+      const answer = await Notification.requestPermission()
+      if (answer !== 'granted') return toast(answer === 'denied' ? "Notifications are blocked. Allow them for this app in your device's settings, then try again." : 'Notifications were not allowed. Tap the button again and choose Allow.')
+    }
+    step = 'registering this device'
+    const s = await worker.pushManager.subscribe(options).catch(async e => {
+      if (e.name !== 'InvalidStateError') throw e
+      await (await worker.pushManager.getSubscription())?.unsubscribe() // left over from an earlier pairing
+      return worker.pushManager.subscribe(options)
+    })
+    step = 'telling your Pi'
     await send({do: 'subscribe', sub: s.toJSON()})
     store.set('push', s.endpoint)
     subscribed = true; render()
-    toast('Done. Your Pi is sending a test notification.')
-  } catch (e) { console.warn(e); toast("That didn't work. Check your connection and try again.") }
+    toast('Your Pi is sending a test notification. It should arrive within a minute.')
+  } catch (e) {
+    console.warn(e)
+    toast(step === 'registering this device' && e.name === 'NotAllowedError' && Notification.permission === 'granted' ? 'Almost there. Tap Turn on notifications once more.'
+      : `That didn't work while ${step}: ${e.name} ${e.message}`.slice(0, 200))
+  }
 }
 async function turnOff() {
   const s = await (await navigator.serviceWorker.ready).pushManager.getSubscription()
@@ -144,7 +161,7 @@ async function turnOff() {
 // ---- Pieces ----
 
 let toastTimer
-function toast(message) { $('toast').textContent = message; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').textContent = '' }, 6000) }
+function toast(message) { $('toast').textContent = message; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').textContent = '' }, 6000 + message.length * 60) }
 
 const button = (label, onclick, cls = 'btn') => el('button', {type: 'button', textContent: label, onclick, cls})
 const panel = (title, ...kids) => el('section', {cls: 'panel'}, el('h2', title), ...kids)
@@ -325,7 +342,7 @@ const copyCode = () => navigator.clipboard.writeText(store.get('code')).then(() 
 function settings() {
   if (demo) return null
   return panel('This device', el('p', {cls: 'muted', textContent: subscribed ? 'Notifications are on.' : 'Notifications are off.'}), el('div', {cls: 'row'},
-    subscribed ? button('Turn off notifications', turnOff, 'btn quiet') : canPush && data.push && button('Turn on notifications', turnOn), button('Copy code for another device', copyCode, 'btn quiet'),
+    subscribed && button('Send a test notification', turnOn, 'btn quiet'), subscribed ? button('Turn off notifications', turnOff, 'btn quiet') : canPush && data.push && button('Turn on notifications', turnOn), button('Copy code for another device', copyCode, 'btn quiet'),
     button('Disconnect this device', async () => { if (confirm('Disconnect this device from your Pi?')) { if (canPush && subscribed) await turnOff(); store.set('code'); store.set('last'); location.hash = ''; location.reload() } }, 'btn quiet')))
 }
 

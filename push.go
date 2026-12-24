@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"time"
@@ -150,12 +151,13 @@ func sendPush(sub subscription, raw []byte, contact string, msg any) error {
 	if err != nil {
 		return errors.New("cannot reach the push service") // the real error contains the phone's secret address
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
+	why, _ := io.ReadAll(io.LimitReader(resp.Body, 200))
 	switch {
 	case resp.StatusCode == http.StatusGone || resp.StatusCode == http.StatusNotFound:
 		return errGone
 	case resp.StatusCode >= 300:
-		return fmt.Errorf("push service said %s", resp.Status)
+		return fmt.Errorf("push service said %s %s", resp.Status, clean(string(why)))
 	}
 	return nil
 }

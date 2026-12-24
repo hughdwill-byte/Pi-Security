@@ -208,7 +208,9 @@ func (a *app) command(plain []byte, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		return sendPush(c.Sub, key, a.url, note("test", "Notifications are on. This is how an alert will look."))
+		err = sendPush(c.Sub, key, a.url, note("test", "Notifications are on. This is how an alert will look."))
+		a.st.problem("Notifications", err) // shown in the app, where the person is waiting for it
+		return err
 	case "unsubscribe":
 		a.forget(c.Sub.Endpoint)
 	}
@@ -248,8 +250,9 @@ func (a *app) alert(kind, text string) error {
 		}
 	}
 	if ok {
-		return nil
+		last = nil
 	}
+	a.st.problem("Notifications", last)
 	return last
 }
 

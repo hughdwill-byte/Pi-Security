@@ -140,6 +140,9 @@ func TestApp(t *testing.T) {
 	if a.alert("trap", "x") == nil {
 		t.Error("a failed notification must be retried")
 	}
+	if !strings.Contains(st.problems["Notifications"], "500") {
+		t.Error("the app doesn't say why notifications fail", st.problems)
+	}
 	status = 410
 	if err := a.alert("trap", "x"); err != nil || len(a.Phones) != 0 {
 		t.Error("a phone that left must be forgotten", err)
