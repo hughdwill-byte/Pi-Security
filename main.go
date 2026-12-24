@@ -16,6 +16,8 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -24,7 +26,8 @@ import (
 const (
 	maxConns    = 256 // ponytail: global cap, so one noisy IP can fill it; per-IP caps if that happens
 	connTimeout = 30 * time.Second
-	maxField    = 256 // attacker-controlled strings are cut to this many bytes in the log
+	notifyEvery = 10 * time.Minute // ponytail: one limit for all sources; per-IP if a noisy one hides others
+	maxField    = 256              // attacker-controlled strings are cut to this many bytes in the log
 )
 
 var errDenied = errors.New("denied")
@@ -73,7 +76,41 @@ func newConfig(key ssh.Signer, l *slog.Logger) *ssh.ServerConfig {
 	return cfg
 }
 
-func serve(ln net.Listener, cfg *ssh.ServerConfig, l *slog.Logger) error {
+// notifier posts the source address to url (an ntfy topic), at most once per
+// notifyEvery. Never sends credentials.
+func notifier(url string) func(net.Addr) {
+	if url == "" {
+		return func(net.Addr) {}
+	}
+	client := &http.Client{Timeout: 15 * time.Second}
+	var mu sync.Mutex
+	var next time.Time
+	return func(a net.Addr) {
+		mu.Lock()
+		defer mu.Unlock()
+		if time.Now().Before(next) {
+			return
+		}
+		next = time.Now().Add(notifyEvery)
+		go func() {
+			ip, _, _ := net.SplitHostPort(a.String())
+			resp, err := client.Post(url, "text/plain", strings.NewReader("SSH honeypot hit from "+ip))
+			if err == nil {
+				resp.Body.Close()
+				if resp.StatusCode < 300 {
+					return
+				}
+				err = errors.New(resp.Status)
+			}
+			log.Printf("notification failed: %v", err)
+			mu.Lock()
+			defer mu.Unlock()
+			next = time.Now().Add(time.Minute) // let a later hit try again soon
+		}()
+	}
+}
+
+func serve(ln net.Listener, cfg *ssh.ServerConfig, l *slog.Logger, notify func(net.Addr)) error {
 	slots := make(chan struct{}, maxConns)
 	for {
 		slots <- struct{}{}
@@ -91,6 +128,7 @@ func serve(ln net.Listener, cfg *ssh.ServerConfig, l *slog.Logger) error {
 			defer func() { <-slots }()
 			defer c.Close()
 			l.Info("connect", "remote", c.RemoteAddr().String())
+			notify(c.RemoteAddr())
 			c.SetDeadline(time.Now().Add(connTimeout))
 			// Every callback denies, so this only ever returns an error.
 			ssh.NewServerConn(c, cfg)
@@ -169,5 +207,5 @@ func main() {
 		log.Printf("dashboard on http://%s", web.Addr())
 		go func() { log.Fatal(http.Serve(web, dashboard(*logPath, os.Getenv("DASH_PASSWORD")))) }()
 	}
-	log.Fatal(serve(ln, newConfig(key, l), l))
+	log.Fatal(serve(ln, newConfig(key, l), l, notifier(os.Getenv("NTFY_URL"))))
 }

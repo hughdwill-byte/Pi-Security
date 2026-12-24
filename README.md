@@ -82,6 +82,12 @@ To attract internet traffic, forward **external port 22 to the Pi's port 2222** 
 router. Never forward to the Pi's port 22: that is the real SSH.
 Don't do this on a Pi that also runs something you rely on, such as Pi-hole.
 
+## Phone notifications
+
+Install the [ntfy](https://ntfy.sh) app, subscribe to a long random topic name, and add
+`NTFY_URL=https://ntfy.sh/that-topic` to `/etc/tiny-ssh-honeypot.env`. You get at most one
+alert every 10 minutes. It contains the source address, never usernames or passwords.
+
 ## Good to know
 
 - It sees traffic to the honeypot's port only, not logins to your real SSH.

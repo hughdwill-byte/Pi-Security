@@ -4,7 +4,7 @@ After=network.target
 
 [Service]
 ExecStart=/usr/local/bin/tiny-ssh-honeypot -addr :22
-# Optional: DASH_PASSWORD=...
+# Optional: DASH_PASSWORD=... and NTFY_URL=https://ntfy.sh/your-secret-topic
 EnvironmentFile=-/etc/tiny-ssh-honeypot.env
 Restart=always
 RestartSec=5

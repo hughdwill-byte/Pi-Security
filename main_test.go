@@ -2,13 +2,16 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -31,7 +34,7 @@ func TestHoneypot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	go serve(ln, newConfig(key, l), l)
+	go serve(ln, newConfig(key, l), l, notifier(""))
 
 	_, err = ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{
 		User: "root",
@@ -107,5 +110,31 @@ func TestDashboardPassword(t *testing.T) {
 				t.Errorf("%s with %q: got %d, want %d", host, pw, w.Code, code)
 			}
 		}
+	}
+}
+
+func TestNotifier(t *testing.T) {
+	got := make(chan string, 10)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got <- string(b)
+	}))
+	defer srv.Close()
+	notify := notifier(srv.URL)
+	for range 5 {
+		notify(&net.TCPAddr{IP: net.IPv4(192, 0, 2, 7), Port: 4000})
+	}
+	select {
+	case m := <-got:
+		if m != "SSH honeypot hit from 192.0.2.7" {
+			t.Errorf("got %q", m)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no notification")
+	}
+	select {
+	case m := <-got:
+		t.Errorf("not rate limited: %q", m)
+	case <-time.After(300 * time.Millisecond):
 	}
 }
