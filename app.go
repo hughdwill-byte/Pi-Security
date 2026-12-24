@@ -28,7 +28,7 @@ import (
 )
 
 const (
-	defaultAppURL = "https://hughdwill-byte.github.io/tiny-ssh-honeypot/app/"
+	defaultAppURL = "https://hughdwill-byte.github.io/Pi-Security/app/"
 	maxPhones     = 20
 	dailyReplies  = 180 // ntfy.sh allows 250 messages a day, and alerts need some of them
 )

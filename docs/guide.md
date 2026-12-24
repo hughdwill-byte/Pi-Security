@@ -128,7 +128,7 @@ It alerts for a lost internet connection too, since the two look the same from o
 
 A web app for phones and computers, with charts for the traps, Pi-hole, your network and the Pi
 itself, every alert from the past week, and notifications. It works away from home.
-[Try it with sample data](https://hughdwill-byte.github.io/tiny-ssh-honeypot/app/#demo).
+[Try it with sample data](https://hughdwill-byte.github.io/Pi-Security/app/#demo).
 
 **Connect a device.** At home, open the Pi's dashboard and press **Connect a device** under
 **Phone app**. Then:

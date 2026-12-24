@@ -1,4 +1,4 @@
-module github.com/hughdwill-byte/tiny-ssh-honeypot
+module github.com/hughdwill-byte/Pi-Security
 
 go 1.27.5
 
