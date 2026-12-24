@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
-<title>SSH honeypot</title>
+<title>Home security</title>
 <style>
 :root {
   color-scheme: light dark;
@@ -33,10 +33,14 @@ th { text-align: left; font-weight: 400 } th, td { padding: 4px 12px 4px 0; vert
 tr + tr td { border-top: 1px solid var(--grid) }
 .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; padding-right: 0; width: 1% }
 .scroll { overflow-x: auto } #recent { min-width: 640px } #recent td:first-child { white-space: nowrap }
+#problems { border-left: 4px solid #d9822b } #problems p { margin: 4px 0 }
+#alerts td, #devices td { vertical-align: middle } #alerts td:first-child { white-space: nowrap; width: 1% }
+#devices { min-width: 720px } #devices .new { font-weight: 600 }
+#devices input { width: 150px; margin-right: 6px } input, button, select { font: inherit }
 .bar { height: 4px; background: var(--series); border-radius: 0 4px 4px 0; margin-top: 2px }
 </style>
 <header>
-  <h1>SSH honeypot</h1>
+  <h1>Home security</h1>
   <label>Show <select id="range">
     <option value="3600000">last hour</option>
     <option value="86400000" selected>last 24 hours</option>
@@ -45,6 +49,11 @@ tr + tr td { border-top: 1px solid var(--grid) }
   </select></label>
   <span id="status" role="status">Loading…</span>
 </header>
+<section id="problems" hidden><h2>Needs attention</h2></section>
+<section><h2>Alerts</h2><table id="alerts"></table></section>
+<section id="network" hidden><h2>Devices on your network</h2><div class="scroll"><table id="devices">
+  <thead><tr><th>Device<th>Address<th>Hardware address<th>First seen<th>Last seen<th>Name it</thead><tbody></tbody></table></div></section>
+<h2>Traps</h2>
 <div class="grid">
   <section><div class="label">Login attempts</div><div class="value" id="logins">0</div></section>
   <section><div class="label">Connections</div><div class="value" id="conns">0</div></section>
@@ -63,7 +72,7 @@ tr + tr td { border-top: 1px solid var(--grid) }
   <section><h2>Top passwords</h2><table id="toppw"></table></section>
 </div>
 <section><h2>Latest 50 login attempts</h2><div class="scroll"><table id="recent">
-  <thead><tr><th>Time<th>Address<th>Username<th>Password or key<th>Client</thead><tbody></tbody></table></div></section>
+  <thead><tr><th>Time<th>Address<th>Username<th>Password or key<th>Trap or client</thead><tbody></tbody></table></div></section>
 <script type="module">
 // Everything in the log is attacker-controlled: only ever insert it with textContent.
 const TAIL = 4e6, KEEP = 50000; // ponytail: shows the newest 4 MB of log; use a database if you need more
@@ -73,7 +82,7 @@ const row = (...cells) => { const r = el('tr'); r.append(...cells); return r }
 const num = n => n.toLocaleString()
 const when = t => new Date(t).toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'})
 const M = 60000, STEPS = [M, 5*M, 15*M, 60*M, 360*M, 1440*M, 10080*M]
-let events = [], offset = null, clipped = false, buckets = [], hover = -1
+let events = [], alerts = [], offset = null, clipped = false, buckets = [], hover = -1
 
 async function poll() {
   try {
@@ -81,20 +90,21 @@ async function poll() {
     const r = await fetch('/log', {cache: 'no-store', headers: {Range: offset === null ? `bytes=-${TAIL}` : `bytes=${offset}-`}})
     const cr = r.headers.get('Content-Range') ?? ''
     if (r.status === 416) {
-      if (+cr.split('/')[1] < offset) { offset = null; events = [] } // log was truncated: start over
+      if (+cr.split('/')[1] < offset) { offset = null; events = []; alerts = [] } // log was truncated: start over
     } else if (!r.ok) throw Error(r.status)
     else {
       const start = r.status === 206 ? +cr.match(/\d+/)[0] : 0
       if (offset === null) clipped = start > 0
-      if (r.status === 200) events = [] // whole file sent: it is empty, or was just emptied
+      if (r.status === 200) events = [], alerts = [] // whole file sent: it is empty, or was just emptied
       const bytes = new Uint8Array(await r.arrayBuffer())
       const end = bytes.lastIndexOf(10) + 1 // leave a half-written line for next time
       offset = start + end
       for (const line of new TextDecoder().decode(bytes.subarray(0, end)).split('\n')) {
         try {
           const e = JSON.parse(line)
-          if (!e.remote) continue
           e.t = Date.parse(e.time)
+          if (e.msg === 'alert') alerts.push(e)
+          if (!e.remote) continue
           e.ip = e.remote.slice(0, e.remote.lastIndexOf(':')).replace(/[[\]]/g, '')
           events.push(e)
         } catch {} // blank, or the cut-off first line of the tail
@@ -134,6 +144,13 @@ function render() {
   $('conns').textContent = num(seen.filter(e => e.msg === 'connect').length)
   $('ips').textContent = num(new Set(seen.map(e => e.ip)).size)
   $('last').textContent = logins.length ? when(logins.at(-1).t) : 'None'
+
+  $('alerts').replaceChildren(...alerts.filter(e => e.t >= start).slice(-20).reverse().map(e => {
+    const text = el('td', e.text)
+    text.style.whiteSpace = 'pre-line'
+    return row(el('td', when(e.t), 'label'), text)
+  }))
+  if (!$('alerts').rows.length) $('alerts').append(row(el('td', 'Nothing in this period', 'label')))
 
   buckets = Array.from({length: n}, (_, i) => ({t: start + i * step, n: 0}))
   for (const e of logins) buckets[Math.min(n - 1, Math.floor((e.t - start) / step))].n++
@@ -185,6 +202,38 @@ $('plot').onkeydown = e => {
   hover = hover < 0 ? buckets.length - 1 : Math.min(buckets.length - 1, Math.max(0, hover + d)); tip()
 }
 $('range').onchange = render
+
+async function network() {
+  try {
+    const r = await fetch('/network')
+    if (r.status === 404) return // started without -watch
+    if (!r.ok) throw Error(r.status)
+    const {devices, problems} = await r.json()
+    $('problems').hidden = !Object.keys(problems).length
+    $('problems').replaceChildren(el('h2', 'Needs attention'), ...Object.entries(problems).map(([k, v]) => el('p', `${k} is not working: ${v}`)))
+    $('network').hidden = false
+    // Don't redraw while a name is being typed.
+    if (!$('devices').contains(document.activeElement)) $('devices').tBodies[0].replaceChildren(...Object.entries(devices)
+      .sort(([, a], [, b]) => a.Known - b.Known || b.Last.localeCompare(a.Last)).map(([mac, d]) => {
+        const name = el('td', d.Name || d.Host || 'Unknown', d.Known ? '' : 'new'), form = el('form'), input = el('input'), button = el('button', d.Known ? 'Rename' : "It's mine")
+        if (!d.Known) name.append(el('div', 'Not confirmed as yours', 'label'))
+        for (const o of d.Open ?? []) name.append(el('div', `Open: ${o}`, 'label'))
+        input.value = d.Name || d.Host; input.maxLength = 60; input.setAttribute('aria-label', `Name for ${mac}`)
+        form.append(input, button)
+        form.onsubmit = async e => {
+          e.preventDefault(); button.disabled = true
+          const r = await fetch('/network', {method: 'POST', body: new URLSearchParams({mac, name: input.value, known: true})}).catch(() => ({}))
+          button.disabled = false; button.textContent = r.ok ? 'Saved' : 'Failed, try again'
+          if (r.ok) { document.activeElement.blur(); clearTimeout(timer); network() }
+        }
+        const cell = el('td'); cell.append(form)
+        return row(name, el('td', d.IP), el('td', mac), el('td', when(d.First)), el('td', when(d.Last)), cell)
+      }))
+  } catch {} // the log poll already reports a lost connection
+  timer = setTimeout(network, 15000)
+}
+let timer
 poll()
+network()
 </script>
 </html>

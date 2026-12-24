@@ -1,185 +1,167 @@
-# tiny-ssh-honeypot
+# Home security on a Raspberry Pi
 
-A fake SSH server that never lets anyone in. It records every password and key people try,
-shows them on a live dashboard, and sends an alert to your phone. It is one small Go program,
-light enough to share a 512 MB Raspberry Pi with other services.
+A 512 MB Raspberry Pi that watches your home network and tells your phone when something looks
+wrong: a stranger's device, an infected gadget, someone trying passwords, or a login to the Pi
+itself. It runs happily next to [Pi-hole](https://pi-hole.net).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/dashboard-dark.png">
-  <img src="docs/dashboard-light.png" alt="Dashboard showing login attempts per hour, the top addresses, usernames and passwords, and the latest attempts">
+  <img src="docs/dashboard-light.png" alt="Dashboard showing recent alerts, the devices on the network with a button to confirm each one, and login attempts caught by the traps">
 </picture>
 
-<sub>Sample data, using addresses reserved for documentation. The `<script>` password is there
-on purpose: attackers control this text, so the page only ever shows it as text.</sub>
+<sub>Made-up sample data, using addresses reserved for documentation.</sub>
 
-## Why run one
+## What it does
 
-Nothing on a home network has a normal reason to log in to a honeypot. If something does, it
-is probably a hacked device, someone exploring your Wi-Fi, or a network scanner. On a public
-server, it shows you what bots try all day.
+| Feature | What your phone tells you | Explained |
+|---|---|---|
+| **Traps** | Something tried to log in to a fake SSH, Telnet, file sharing or camera service | [Traps](docs/guide.md#traps) |
+| **New devices** | A device you haven't seen before joined your network | [New devices](docs/guide.md#new-devices) |
+| **Infected devices** | One of your devices looked up a known malware or scam site | [Infected devices](docs/guide.md#infected-devices) |
+| **Router check** | Your router's hardware changed, or something is impersonating it | [Router check](docs/guide.md#router-check) |
+| **Real logins** | Someone logged in to the Pi itself | [Real logins](docs/guide.md#real-logins) |
+| **Weekly check-up** | A summary, plus risky services your devices leave open | [Weekly check-up](docs/guide.md#weekly-check-up) |
+| **Offline alert** | The Pi lost power or internet (optional) | [Offline alert](docs/guide.md#offline-alert) |
+| **Locked-down Pi** | Nothing: it updates itself, refuses passwords and firewalls the Pi (optional) | [Locking down the Pi](docs/guide.md#locking-down-the-pi) |
+| **Safe browsing when out** | Nothing: your phone uses your home connection on public Wi-Fi (optional) | [Safe browsing when out](docs/guide.md#safe-browsing-when-out) |
 
-## How it works
+The [guide](docs/guide.md) explains how each one works, what to do about an alert, and what it can't see.
+
+## How it fits together
 
 ```mermaid
 flowchart LR
-    A[Bot, hacked device<br>or curious person] -->|port 22| H[Honeypot]
-    H -->|always: permission denied| A
-    H -->|every attempt| L[(attempts.jsonl)]
-    H -->|address only,<br>at most every 10 min| N[ntfy] --> P[Your phone]
-    L --> D[Dashboard<br>port 8080] --> Y[Your browser]
-    U[You, logging in] -->|port 2200| S[Your real SSH]
+    X[Hacked device or<br>curious person] -->|ports 22, 23, 445, 554| T[Traps]
+    N[Every device<br>at home] -->|who is there?| W[Watcher]
+    N -->|website lookups| PH[Pi-hole] -->|blocked lookups| W
+    S[Your real SSH<br>port 2200] -->|logins| W
+    T --> L[(Log)]
+    W --> L
+    L --> D[Dashboard<br>port 8080]
+    T --> A[ntfy] --> P[Your phone]
+    W --> A
 ```
-
-Each attempt is one line of JSON:
-
-```json
-{"time":"2026-12-24T01:30:22Z","level":"INFO","msg":"login","remote":"203.0.113.7:40022","client":"SSH-2.0-Go","user":"root","password":"123456"}
-```
-
-## The parts
 
 | File | What it does |
 |---|---|
-| [`main.go`](main.go) | The honeypot, log, dashboard server and phone alerts |
+| [`main.go`](main.go) | The SSH trap and the dashboard server |
+| [`traps.go`](traps.go) | The Telnet, file sharing and camera traps |
+| [`watch.go`](watch.go) | Devices, router, malware lookups, logins and the weekly check-up |
+| [`alert.go`](alert.go) | Phone alerts, and a log that can't fill the memory card |
 | [`dashboard.html`](dashboard.html) | The live page: plain HTML, CSS and JavaScript, built into the program |
-| [`setup.sh`](setup.sh) | Moves your real SSH to port 2200 and installs the honeypot on 22, without risking a lockout |
-| [`tiny-ssh-honeypot.service`](tiny-ssh-honeypot.service) | Runs it under systemd with few permissions and a memory limit |
-| [`main_test.go`](main_test.go) | Tests, using a real SSH client |
+| [`setup.sh`](setup.sh) | Installs or updates everything, without risking a lockout |
+| [`harden.sh`](harden.sh) | Optional: updates, key-only logins and a firewall |
+| [`tiny-ssh-honeypot.service`](tiny-ssh-honeypot.service) | Runs it with few permissions and a memory limit |
 
-The only dependency is Go's own [`x/crypto/ssh`](https://pkg.go.dev/golang.org/x/crypto/ssh).
+It is one Go program whose only dependency is Go's own [`x/crypto/ssh`](https://pkg.go.dev/golang.org/x/crypto/ssh).
 
-## Design choices
+## Install it on your own Pi
 
-- **There is no way in.** Every login check returns "denied". There is no shell, fake or real,
-  so there is nothing to break out of.
-- **Attackers control the log, so nothing trusts it.** Values are cut to 256 bytes and written
-  as JSON. The dashboard never treats them as HTML.
-- **The dashboard is closed by default.** Without a password it only answers on localhost,
-  which also blocks DNS rebinding. With one, it can be opened from other devices.
-- **Alerts leak nothing useful.** They contain your machine's name and the source address,
-  never usernames or passwords.
-- **It can't starve its host.** There are at most 256 connections, each cut off after 30
-  seconds, and systemd caps memory at 96 MB. In a 12-second flood from 300 clients on a
-  development machine, it handled 36,000 logins and peaked at 28 MB.
-- **Setup proves you can get back in.** `setup.sh` only gives up port 22 when it is run from a
-  login on the new port. If a step fails, it restores your SSH settings.
+You need a Pi running 64-bit Raspberry Pi OS that you can log in to over SSH, and
+[Go](https://go.dev/dl/) on your computer. Replace `you@your-pi` with your own login.
 
-## Try it on your computer
+1. **Optional, for infected-device alerts:** [set up Pi-hole and a malware list](docs/guide.md#pi-hole) first.
 
-Needs [Go](https://go.dev/dl/).
-
-```bash
-go build && ./tiny-ssh-honeypot
-```
-
-Open <http://localhost:8080>, then make an attempt from another terminal with a made-up password:
-
-```bash
-ssh -p 2222 root@localhost
-```
-
-## Install it on a Raspberry Pi
-
-For a 64-bit Raspberry Pi OS that you log in to over SSH. It is fine alongside Pi-hole.
-
-1. On your computer, in this repo, build it for the Pi and copy it over:
+2. **Build it.** In this folder on your computer, on Mac or Linux:
 
    ```bash
-   GOOS=linux GOARCH=arm64 go build
-   ssh you@your-pi mkdir -p honeypot
-   scp tiny-ssh-honeypot tiny-ssh-honeypot.service setup.sh you@your-pi:honeypot/
+   GOOS=linux GOARCH=arm64 go build -o tiny-ssh-honeypot
    ```
 
-2. Log in to the Pi and run the script. It opens port 2200 for your real SSH:
+   or in Windows PowerShell:
+
+   ```powershell
+   $env:GOOS="linux"; $env:GOARCH="arm64"; go build -o tiny-ssh-honeypot; $env:GOOS=""; $env:GOARCH=""
+   ```
+
+3. **Copy it to the Pi:**
+
+   ```bash
+   ssh you@your-pi mkdir -p honeypot
+   scp tiny-ssh-honeypot tiny-ssh-honeypot.service setup.sh harden.sh you@your-pi:honeypot/
+   ```
+
+4. **Log in to the Pi and run the installer.** It opens port 2200 for your real SSH:
 
    ```bash
    bash honeypot/setup.sh
    ```
 
-3. Keep that window open. In a new one, log in with `ssh -p 2200 you@your-pi` and run the same
-   script again. It hands port 22 to the honeypot, then prints your dashboard link, password
-   and alert topic.
+5. **Run it again from the new port.** Keep that window open. In a new one, log in with
+   `ssh -p 2200 you@your-pi` and run the same command. It then prints your dashboard link,
+   password and alert topic.
 
-4. Install the [ntfy](https://ntfy.sh) app on your phone and subscribe to that topic. Test it
-   from the Pi with a made-up password:
+6. **Get the alerts.** Install the [ntfy](https://ntfy.sh) app on your phone and subscribe to
+   that topic. Test it from the Pi with a made-up password:
 
    ```bash
    ssh -p 22 root@localhost
    ```
 
-From now on, log in with `-p 2200`. Port 22 is the trap, so never type a real password there.
+7. **Confirm your devices.** For the first hour it learns quietly. Then open the dashboard and
+   press **It's mine** next to each device you recognise.
 
-**Keep it on your home network.** Forwarding port 22 from your router invites attackers to a
-device inside your home. Don't do that on a Pi you rely on for anything else.
+8. **Optional:** [lock down the Pi](docs/guide.md#locking-down-the-pi), add an
+   [offline alert](docs/guide.md#offline-alert) or [safe browsing](docs/guide.md#safe-browsing-when-out).
 
-## Install it on a server
+From now on, log in with `-p 2200`. Port 22 is a trap, so never type a real password there.
 
-For Ubuntu 24.04 or Debian 12, with Go 1.21 or newer. Debian 12's own package is too old, so
-use the [official download](https://go.dev/dl/) there.
-**Keep your current SSH session open until step 2 works, or you can lock yourself out.**
+**Keep it on your home network.** Never forward ports to it from your router.
 
-1. Allow TCP ports 22 and 2200 in your cloud provider's firewall (and `ufw`, if you use it),
-   then move the real SSH:
-
-   ```bash
-   echo 'Port 2200' | sudo tee /etc/ssh/sshd_config.d/port.conf
-   sudo sshd -t && sudo systemctl daemon-reload
-   if systemctl is-active -q ssh.socket; then sudo systemctl restart ssh.socket; else sudo systemctl restart ssh; fi
-   ```
-
-2. From a **new** terminal on your computer, check you can still get in:
-
-   ```bash
-   ssh -p 2200 you@your-server
-   ```
-
-3. On the server, in this repo, install and start the honeypot:
-
-   ```bash
-   go build
-   sudo install tiny-ssh-honeypot /usr/local/bin/
-   sudo cp tiny-ssh-honeypot.service /etc/systemd/system/
-   sudo systemctl daemon-reload
-   sudo systemctl enable --now tiny-ssh-honeypot
-   ```
-
-4. On your computer, open a tunnel, leave it running, and visit <http://localhost:8080>:
-
-   ```bash
-   ssh -p 2200 -L 8080:localhost:8080 you@your-server
-   ```
+**To update,** repeat steps 2 and 3, then run `setup.sh` once from a login on port 2200. Your
+password, topic, log and device names are kept.
 
 ## Settings
 
-Options are listed by `./tiny-ssh-honeypot -h`. These go in `/etc/tiny-ssh-honeypot.env`
-(mode 600), followed by `sudo systemctl restart tiny-ssh-honeypot`. `setup.sh` fills them in
-for you.
+These go in `/etc/tiny-ssh-honeypot.env`, then run `sudo systemctl restart tiny-ssh-honeypot`.
+`setup.sh` fills in the first two.
 
 | Setting | Effect |
 |---|---|
-| `DASH_PASSWORD=...` | Lets other devices open the dashboard with this password and any username. Also add `-http :8080` to `ExecStart` in the service file. It is plain HTTP, so never expose port 8080 to the internet. |
-| `NTFY_URL=https://ntfy.sh/your-topic` | Sends phone alerts. Anyone who knows the topic can read them, so make it long and random. |
+| `DASH_PASSWORD=...` | The dashboard password, used with any username. Without one, it only opens on the Pi itself. |
+| `NTFY_URL=https://ntfy.sh/your-topic` | Where alerts go. Anyone who knows the topic can read them, so keep it long and random. |
+| `HEARTBEAT_URL=https://...` | An address to contact every five minutes, for the [offline alert](docs/guide.md#offline-alert). |
+| `OFF=checkup,router` | Turns features off: `traps`, `devices`, `threats`, `router`, `logins`, `checkup`. |
 
-## Good to know
+## Design choices
 
-- It only sees traffic to its own port, not logins to your real SSH or attacks on other devices.
-- The log is `/var/lib/tiny-ssh-honeypot/attempts.jsonl` under systemd, or `attempts.jsonl` in
-  the current folder otherwise. It can contain real passwords typed at the wrong machine, so
-  keep it private.
-- Nothing trims the log. `sudo truncate -s 0 <file>` empties it safely while it runs.
-- Some routers and antivirus programs scan the network and cause harmless alerts.
-- Someone who studies it can tell it isn't a real OpenSSH server.
+- **There is no way in through the traps.** Every login is refused. There is no shell behind
+  them, fake or real.
+- **Nothing from the network is trusted.** Names, passwords and lookups are cut to size, kept
+  out of commands and database queries, and only ever shown as plain text.
+- **It has very little power.** It runs as a throwaway user that can open low ports, write to
+  its own folder, and *read* Pi-hole's records and the login journal. It can't change either.
+  The traps share that access, a trade-off for keeping this to one small program.
+- **It can't starve the Pi.** Connections, memory and log size are all capped. In a 12-second
+  flood on a development machine, the SSH trap refused 39,000 logins and peaked at 33 MB.
+- **It admits when it's blind.** If a check stops working, the dashboard and the weekly summary say so.
+- **Setup proves you can get back in** before it changes SSH or the firewall for good.
+- **Alerts go through ntfy.sh,** a public service. They include device names and blocked sites,
+  but never passwords. You can [run your own](https://docs.ntfy.sh/install/) instead.
+
+## Just the SSH trap
+
+Without `-watch`, the program is only a fake SSH server and its dashboard. Try it on a computer:
+
+```bash
+go build -o tiny-ssh-honeypot && ./tiny-ssh-honeypot
+```
+
+Open <http://localhost:8080>, then run `ssh -p 2222 root@localhost` with a made-up password. To
+run it on a public server, see [the guide](docs/guide.md#on-a-public-server).
 
 ## Remove it
 
+Log in on port 2200, then:
+
 ```bash
+bash honeypot/harden.sh undo
 sudo systemctl disable --now tiny-ssh-honeypot
 sudo rm /etc/ssh/sshd_config.d/port.conf
-sudo systemctl daemon-reload
-if systemctl is-active -q ssh.socket; then sudo systemctl restart ssh.socket; else sudo systemctl restart ssh; fi
+sudo systemctl restart ssh
 ```
 
-Your real SSH is then back on port 22. The log stays in `/var/lib/tiny-ssh-honeypot`.
+Your real SSH is back on port 22. The log stays in `/var/lib/tiny-ssh-honeypot`.
 
 ## Tests
 
@@ -187,5 +169,6 @@ Your real SSH is then back on port 22. The log stays in `/var/lib/tiny-ssh-honey
 go test ./...
 ```
 
-They log in with a real SSH client and check that it is refused, that attempts are logged and
-cut to size, that the dashboard turns away strangers, and that alerts are rate limited.
+They log in to the traps for real and check that nobody gets in, then stage each incident and
+check its alert: a new device, a changed router, a malware lookup and an open port. The malware
+test needs `sqlite3` and is skipped without it.

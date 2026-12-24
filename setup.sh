@@ -44,9 +44,13 @@ if ! sudo test -s "$ENVFILE"; then
 	printf 'DASH_PASSWORD=%s\nNTFY_URL=https://ntfy.sh/%s-%s\n' \
 		"$(openssl rand -hex 6)" "$(hostname)" "$(openssl rand -hex 8)" | sudo install -m 600 /dev/stdin "$ENVFILE"
 fi
+if ! command -v sqlite3 >/dev/null; then # reads Pi-hole's records
+	sudo apt-get update -q && sudo apt-get install -yq sqlite3
+fi
 sudo install tiny-ssh-honeypot /usr/local/bin/
 # The dashboard is reachable from the network; the password above protects it.
-sed 's/-addr :22$/-addr :22 -http :8080/' tiny-ssh-honeypot.service |
+sed 's/-addr :22$/-addr :22 -http :8080 -watch/' tiny-ssh-honeypot.service |
+	if getent group pihole >/dev/null; then sed 's/^SupplementaryGroups=.*/& pihole/'; else cat; fi |
 	sudo install -m 644 /dev/stdin /etc/systemd/system/tiny-ssh-honeypot.service
 sudo systemctl daemon-reload
 sudo systemctl enable tiny-ssh-honeypot

@@ -1,4 +1,5 @@
 // tiny-ssh-honeypot logs SSH login attempts as JSON lines and never lets anyone in.
+// With -watch it also runs more traps and watches the home network it is on.
 package main
 
 import (
@@ -16,8 +17,8 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -26,8 +27,7 @@ import (
 const (
 	maxConns    = 256 // ponytail: global cap, so one noisy IP can fill it; per-IP caps if that happens
 	connTimeout = 30 * time.Second
-	notifyEvery = 10 * time.Minute // ponytail: one limit for all sources; per-IP if a noisy one hides others
-	maxField    = 256              // attacker-controlled strings are cut to this many bytes in the log
+	maxField    = 256 // attacker-controlled strings are cut to this many bytes in the log
 )
 
 var errDenied = errors.New("denied")
@@ -76,42 +76,8 @@ func newConfig(key ssh.Signer, l *slog.Logger) *ssh.ServerConfig {
 	return cfg
 }
 
-// notifier posts the source address to url (an ntfy topic), at most once per
-// notifyEvery. Never sends credentials.
-func notifier(url string) func(net.Addr) {
-	if url == "" {
-		return func(net.Addr) {}
-	}
-	client := &http.Client{Timeout: 15 * time.Second}
-	name, _ := os.Hostname()
-	var mu sync.Mutex
-	var next time.Time
-	return func(a net.Addr) {
-		mu.Lock()
-		defer mu.Unlock()
-		if time.Now().Before(next) {
-			return
-		}
-		next = time.Now().Add(notifyEvery)
-		go func() {
-			ip, _, _ := net.SplitHostPort(a.String())
-			resp, err := client.Post(url, "text/plain", strings.NewReader("Honeypot alert on "+name+": something at "+ip+" tried to connect"))
-			if err == nil {
-				resp.Body.Close()
-				if resp.StatusCode < 300 {
-					return
-				}
-				err = errors.New(resp.Status)
-			}
-			log.Printf("notification failed: %v", err)
-			mu.Lock()
-			defer mu.Unlock()
-			next = time.Now().Add(time.Minute) // let a later hit try again soon
-		}()
-	}
-}
-
-func serve(ln net.Listener, cfg *ssh.ServerConfig, l *slog.Logger, notify func(net.Addr)) error {
+// serve logs and reports every connection, then lets handle talk to it for a while.
+func serve(ln net.Listener, trap string, l *slog.Logger, al *alerter, handle func(net.Conn)) error {
 	slots := make(chan struct{}, maxConns)
 	for {
 		slots <- struct{}{}
@@ -128,11 +94,11 @@ func serve(ln net.Listener, cfg *ssh.ServerConfig, l *slog.Logger, notify func(n
 		go func() {
 			defer func() { <-slots }()
 			defer c.Close()
-			l.Info("connect", "remote", c.RemoteAddr().String())
-			notify(c.RemoteAddr())
+			l.Info("connect", "remote", c.RemoteAddr().String(), "trap", trap)
+			ip, _, _ := net.SplitHostPort(c.RemoteAddr().String())
+			al.add("trap", "something at "+ip+" tried the fake "+trap+" login", 10*time.Minute)
 			c.SetDeadline(time.Now().Add(connTimeout))
-			// Every callback denies, so this only ever returns an error.
-			ssh.NewServerConn(c, cfg)
+			handle(c)
 		}()
 	}
 }
@@ -143,8 +109,13 @@ var dashboardHTML []byte
 // dashboard serves the page and the raw log. The log holds passwords, so with no
 // dashboard password only loopback Host names are answered: that blocks DNS
 // rebinding and accidental exposure. With one, any host works but must log in.
-func dashboard(logPath, password string) http.Handler {
+func dashboard(logPath, password string, st *state) http.Handler {
 	mux := http.NewServeMux()
+	if st != nil {
+		mux.HandleFunc("GET /network", st.serveNetwork)
+		// Browsers attach the saved password to other sites' requests too, so refuse those.
+		mux.Handle("POST /network", http.NewCrossOriginProtection().Handler(http.HandlerFunc(st.nameDevice)))
+	}
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'")
@@ -184,6 +155,7 @@ func main() {
 	keyPath := flag.String("key", "host_key", "host key file, created if missing")
 	logPath := flag.String("log", "attempts.jsonl", "log file, appended to")
 	httpAddr := flag.String("http", "127.0.0.1:8080", "dashboard address, empty to disable")
+	watching := flag.Bool("watch", false, "also run the other traps and watch the home network")
 	flag.Parse()
 
 	key, err := hostKey(*keyPath)
@@ -194,19 +166,35 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	f, err := os.OpenFile(*logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := openLog(*logPath, maxLog)
 	if err != nil {
 		log.Fatal(err)
 	}
 	l := slog.New(slog.NewJSONHandler(f, nil))
 	log.Printf("honeypot on %s, logging to %s", ln.Addr(), *logPath)
+	al := newAlerter(os.Getenv("NTFY_URL"), l)
+	var st *state
+	if *watching {
+		off := strings.FieldsFunc(os.Getenv("OFF"), func(r rune) bool { return r == ',' || r == ' ' })
+		if st, err = loadState("network.json"); err != nil {
+			log.Fatal(err)
+		}
+		if !slices.Contains(off, "traps") {
+			startTraps(l, al)
+		}
+		go st.watch(al, *logPath, off, os.Getenv("HEARTBEAT_URL"))
+	}
 	if *httpAddr != "" {
 		web, err := net.Listen("tcp", *httpAddr)
 		if err != nil {
 			log.Fatal(err)
 		}
 		log.Printf("dashboard on http://%s", web.Addr())
-		go func() { log.Fatal(http.Serve(web, dashboard(*logPath, os.Getenv("DASH_PASSWORD")))) }()
+		go func() { log.Fatal(http.Serve(web, dashboard(*logPath, os.Getenv("DASH_PASSWORD"), st))) }()
 	}
-	log.Fatal(serve(ln, newConfig(key, l), l, notifier(os.Getenv("NTFY_URL"))))
+	cfg := newConfig(key, l)
+	log.Fatal(serve(ln, "SSH", l, al, func(c net.Conn) {
+		// Every callback denies, so this only ever returns an error.
+		ssh.NewServerConn(c, cfg)
+	}))
 }

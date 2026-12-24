@@ -2,16 +2,13 @@ package main
 
 import (
 	"bytes"
-	"io"
 	"log/slog"
 	"net"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -34,7 +31,8 @@ func TestHoneypot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	go serve(ln, newConfig(key, l), l, notifier(""))
+	cfg := newConfig(key, l)
+	go serve(ln, "SSH", l, newAlerter("", l), func(c net.Conn) { ssh.NewServerConn(c, cfg) })
 
 	_, err = ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{
 		User: "root",
@@ -51,8 +49,8 @@ func TestHoneypot(t *testing.T) {
 			t.Errorf("missing %s in %s", want, out)
 		}
 	}
-	if n := strings.Count(out, "\n"); n != 3 { // connect, pubkey, password
-		t.Errorf("want 3 log lines, got %d: %s", n, out)
+	if n := strings.Count(out, "\n"); n != 4 { // connect, alert, pubkey, password
+		t.Errorf("want 4 log lines, got %d: %s", n, out)
 	}
 	if len(out) > 2000 {
 		t.Errorf("oversized password not truncated: %d bytes", len(out))
@@ -64,7 +62,7 @@ func TestDashboard(t *testing.T) {
 	if err := os.WriteFile(path, []byte("old\nnew\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h := dashboard(path, "")
+	h := dashboard(path, "", nil)
 	for _, c := range []struct {
 		host, path, rng string
 		code            int
@@ -75,6 +73,7 @@ func TestDashboard(t *testing.T) {
 		{"[::1]:8080", "/log", "bytes=-4000000", 206, "old\nnew\n"},
 		{"localhost:8080", "/log", "bytes=8-", 416, ""},
 		{"localhost:8080", "/host_key", "", 404, ""},
+		{"localhost:8080", "/network", "", 404, ""},
 		{"evil.example:8080", "/log", "", 403, ""},
 		{"203.0.113.9:8080", "/log", "", 403, ""},
 	} {
@@ -96,7 +95,7 @@ func TestDashboardPassword(t *testing.T) {
 	if err := os.WriteFile(path, []byte("x\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h := dashboard(path, "s3cret")
+	h := dashboard(path, "s3cret", nil)
 	for pw, code := range map[string]int{"s3cret": 200, "wrong": 401, "": 401} {
 		for _, host := range []string{"192.0.2.1:8080", "localhost:8080"} {
 			r := httptest.NewRequest("GET", "/log", nil)
@@ -110,31 +109,5 @@ func TestDashboardPassword(t *testing.T) {
 				t.Errorf("%s with %q: got %d, want %d", host, pw, w.Code, code)
 			}
 		}
-	}
-}
-
-func TestNotifier(t *testing.T) {
-	got := make(chan string, 10)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		got <- string(b)
-	}))
-	defer srv.Close()
-	notify := notifier(srv.URL)
-	for range 5 {
-		notify(&net.TCPAddr{IP: net.IPv4(192, 0, 2, 7), Port: 4000})
-	}
-	select {
-	case m := <-got:
-		if !strings.HasSuffix(m, ": something at 192.0.2.7 tried to connect") {
-			t.Errorf("got %q", m)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("no notification")
-	}
-	select {
-	case m := <-got:
-		t.Errorf("not rate limited: %q", m)
-	case <-time.After(300 * time.Millisecond):
 	}
 }
