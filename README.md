@@ -62,6 +62,9 @@ than opening port 8080.
 
 ## Run it on a Raspberry Pi at home
 
+On a Pi with 512 MB of memory, build on another computer instead, then copy the program over:
+`GOOS=linux GOARCH=arm64 go build` (64-bit OS).
+
 Leave the Pi's real SSH on port 22 and skip steps 1 and 2 above. Run the honeypot on 2222:
 
 ```bash
@@ -74,6 +77,7 @@ sudo systemctl enable --now tiny-ssh-honeypot
 
 To attract internet traffic, forward **external port 22 to the Pi's port 2222** on your
 router. Never forward to the Pi's port 22: that is the real SSH.
+Don't do this on a Pi that also runs something you rely on, such as Pi-hole.
 
 ## Good to know
 
