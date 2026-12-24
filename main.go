@@ -83,6 +83,7 @@ func notifier(url string) func(net.Addr) {
 		return func(net.Addr) {}
 	}
 	client := &http.Client{Timeout: 15 * time.Second}
+	name, _ := os.Hostname()
 	var mu sync.Mutex
 	var next time.Time
 	return func(a net.Addr) {
@@ -94,7 +95,7 @@ func notifier(url string) func(net.Addr) {
 		next = time.Now().Add(notifyEvery)
 		go func() {
 			ip, _, _ := net.SplitHostPort(a.String())
-			resp, err := client.Post(url, "text/plain", strings.NewReader("SSH honeypot hit from "+ip))
+			resp, err := client.Post(url, "text/plain", strings.NewReader("Honeypot alert on "+name+": something at "+ip+" tried to connect"))
 			if err == nil {
 				resp.Body.Close()
 				if resp.StatusCode < 300 {

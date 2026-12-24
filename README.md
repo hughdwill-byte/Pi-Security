@@ -82,6 +82,12 @@ To attract internet traffic, forward **external port 22 to the Pi's port 2222** 
 router. Never forward to the Pi's port 22: that is the real SSH.
 Don't do this on a Pi that also runs something you rely on, such as Pi-hole.
 
+### Honeypot on port 22
+
+`setup.sh` does this without risking a lockout: put it in a folder with the built program and
+`tiny-ssh-honeypot.service`, copy the folder to the Pi, and run `bash setup.sh`. It opens port
+2200 for your real SSH; log in through that and run it again to hand port 22 to the honeypot.
+
 ## Phone notifications
 
 Install the [ntfy](https://ntfy.sh) app, subscribe to a long random topic name, and add

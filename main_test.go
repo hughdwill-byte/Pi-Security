@@ -126,7 +126,7 @@ func TestNotifier(t *testing.T) {
 	}
 	select {
 	case m := <-got:
-		if m != "SSH honeypot hit from 192.0.2.7" {
+		if !strings.HasSuffix(m, ": something at 192.0.2.7 tried to connect") {
 			t.Errorf("got %q", m)
 		}
 	case <-time.After(5 * time.Second):
