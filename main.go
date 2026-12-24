@@ -4,6 +4,8 @@ package main
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	_ "embed"
 	"encoding/pem"
 	"errors"
@@ -99,10 +101,10 @@ func serve(ln net.Listener, cfg *ssh.ServerConfig, l *slog.Logger) error {
 //go:embed dashboard.html
 var dashboardHTML []byte
 
-// dashboard serves the page and the raw log. The log holds passwords, so only
-// loopback Host names are answered: that blocks DNS rebinding and accidental
-// exposure. Reach it from elsewhere with ssh -L.
-func dashboard(logPath string) http.Handler {
+// dashboard serves the page and the raw log. The log holds passwords, so with no
+// dashboard password only loopback Host names are answered: that blocks DNS
+// rebinding and accidental exposure. With one, any host works but must log in.
+func dashboard(logPath, password string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -115,12 +117,23 @@ func dashboard(logPath string) http.Handler {
 		http.ServeFile(w, r, logPath) // handles the page's Range requests
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if password != "" {
+			_, got, _ := r.BasicAuth() // any username
+			g, p := sha256.Sum256([]byte(got)), sha256.Sum256([]byte(password))
+			if subtle.ConstantTimeCompare(g[:], p[:]) != 1 {
+				w.Header().Set("WWW-Authenticate", `Basic realm="honeypot dashboard"`)
+				http.Error(w, "wrong password", http.StatusUnauthorized)
+				return
+			}
+			mux.ServeHTTP(w, r)
+			return
+		}
 		host, _, err := net.SplitHostPort(r.Host)
 		if err != nil {
 			host = r.Host
 		}
 		if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
-			http.Error(w, "open the dashboard via localhost", http.StatusForbidden)
+			http.Error(w, "set DASH_PASSWORD, or open the dashboard via localhost", http.StatusForbidden)
 			return
 		}
 		mux.ServeHTTP(w, r)
@@ -154,7 +167,7 @@ func main() {
 			log.Fatal(err)
 		}
 		log.Printf("dashboard on http://%s", web.Addr())
-		go func() { log.Fatal(http.Serve(web, dashboard(*logPath))) }()
+		go func() { log.Fatal(http.Serve(web, dashboard(*logPath, os.Getenv("DASH_PASSWORD")))) }()
 	}
 	log.Fatal(serve(ln, newConfig(key, l), l))
 }

@@ -57,8 +57,11 @@ The honeypot takes port 22, so your real SSH moves to 2200 first.
    ssh -p 2200 -L 8080:localhost:8080 you@your-server
    ```
 
-The dashboard has no login. It only answers on localhost, so use the tunnel rather
-than opening port 8080.
+Without a password the dashboard only answers on localhost, so use the tunnel.
+
+To open it from any device on a home network, add `-http :8080` to `ExecStart` in the
+service file and put `DASH_PASSWORD=something` in `/etc/tiny-ssh-honeypot.env` (mode 600).
+Log in with any username. It is plain HTTP, so never expose port 8080 to the internet.
 
 ## Run it on a Raspberry Pi at home
 

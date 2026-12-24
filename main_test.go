@@ -61,7 +61,7 @@ func TestDashboard(t *testing.T) {
 	if err := os.WriteFile(path, []byte("old\nnew\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h := dashboard(path)
+	h := dashboard(path, "")
 	for _, c := range []struct {
 		host, path, rng string
 		code            int
@@ -84,6 +84,28 @@ func TestDashboard(t *testing.T) {
 		h.ServeHTTP(w, r)
 		if w.Code != c.code || !strings.HasPrefix(w.Body.String(), c.body) {
 			t.Errorf("%s%s: got %d %.40q", c.host, c.path, w.Code, w.Body)
+		}
+	}
+}
+
+func TestDashboardPassword(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log")
+	if err := os.WriteFile(path, []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := dashboard(path, "s3cret")
+	for pw, code := range map[string]int{"s3cret": 200, "wrong": 401, "": 401} {
+		for _, host := range []string{"192.0.2.1:8080", "localhost:8080"} {
+			r := httptest.NewRequest("GET", "/log", nil)
+			r.Host = host
+			if pw != "" {
+				r.SetBasicAuth("anyone", pw)
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != code {
+				t.Errorf("%s with %q: got %d, want %d", host, pw, w.Code, code)
+			}
 		}
 	}
 }

@@ -4,6 +4,8 @@ After=network.target
 
 [Service]
 ExecStart=/usr/local/bin/tiny-ssh-honeypot -addr :22
+# Optional: DASH_PASSWORD=...
+EnvironmentFile=-/etc/tiny-ssh-honeypot.env
 Restart=always
 RestartSec=5
 # Throwaway unprivileged user; may bind port 22 and write only its state directory.
