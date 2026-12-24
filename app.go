@@ -194,6 +194,8 @@ func (a *app) command(plain []byte, now time.Time) error {
 	switch c.Do {
 	case "name":
 		a.st.name(c.Mac, c.Name, true)
+	case "look":
+		return a.st.identify(c.Mac)
 	case "subscribe":
 		if err := c.Sub.check(); err != nil {
 			return err

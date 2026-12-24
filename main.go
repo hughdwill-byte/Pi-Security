@@ -1,4 +1,5 @@
-// tiny-ssh-honeypot logs SSH login attempts as JSON lines and never lets anyone in.
+// tiny-ssh-honeypot logs SSH login attempts as JSON lines. Nobody gets in: behind some
+// passwords is a fake computer that records what is typed and runs nothing.
 // With -watch it also runs more traps and watches the home network it is on.
 package main
 
@@ -56,7 +57,7 @@ func hostKey(path string) (ssh.Signer, error) {
 
 func cut(s string) string { return s[:min(len(s), maxField)] }
 
-func newConfig(key ssh.Signer, l *slog.Logger) *ssh.ServerConfig {
+func newConfig(key ssh.Signer, l *slog.Logger, in *lure) *ssh.ServerConfig {
 	attempt := func(c ssh.ConnMetadata, field, value string) (*ssh.Permissions, error) {
 		l.Info("login", "remote", c.RemoteAddr().String(), "client", cut(string(c.ClientVersion())),
 			"user", cut(c.User()), field, cut(value))
@@ -66,7 +67,11 @@ func newConfig(key ssh.Signer, l *slog.Logger) *ssh.ServerConfig {
 		ServerVersion: "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5",
 		MaxAuthTries:  6,
 		PasswordCallback: func(c ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
-			return attempt(c, "password", string(pw))
+			p, err := attempt(c, "password", string(pw))
+			if in.tempt(c.RemoteAddr().String()) {
+				return p, nil // into the fake computer in shell.go
+			}
+			return p, err
 		},
 		PublicKeyCallback: func(c ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
 			return attempt(c, "pubkey", ssh.FingerprintSHA256(k))
@@ -76,8 +81,24 @@ func newConfig(key ssh.Signer, l *slog.Logger) *ssh.ServerConfig {
 	return cfg
 }
 
+// sshTrap runs one SSH connection.
+func sshTrap(cfg *ssh.ServerConfig, in *lure) func(net.Conn, *visit) {
+	return func(c net.Conn, v *visit) {
+		conn, channels, requests, err := ssh.NewServerConn(c, cfg)
+		if err != nil { // refused, as most are
+			return
+		}
+		in.enter()
+		defer in.leave()
+		defer conn.Close()
+		c.SetDeadline(time.Now().Add(insideTime))
+		v.clue("software", string(conn.ClientVersion()))
+		insideSSH(channels, requests, v)
+	}
+}
+
 // serve logs and reports every connection, then lets handle talk to it for a while.
-func serve(ln net.Listener, trap string, l *slog.Logger, al *alerter, handle func(net.Conn)) error {
+func serve(ln net.Listener, trap string, l *slog.Logger, al *alerter, handle func(net.Conn, *visit)) error {
 	slots := make(chan struct{}, maxConns)
 	for {
 		slots <- struct{}{}
@@ -96,9 +117,13 @@ func serve(ln net.Listener, trap string, l *slog.Logger, al *alerter, handle fun
 			defer c.Close()
 			l.Info("connect", "remote", c.RemoteAddr().String(), "trap", trap)
 			ip, _, _ := net.SplitHostPort(c.RemoteAddr().String())
-			al.add("trap", "something at "+ip+" tried the fake "+trap+" login", 10*time.Minute)
+			al.trap(ip, trap)
 			c.SetDeadline(time.Now().Add(connTimeout))
-			handle(c)
+			v := &visit{remote: c.RemoteAddr().String(), trap: trap, l: l}
+			handle(c, v)
+			if s := v.summary(); s != "" {
+				al.add("clues", al.who(ip)+" gave this away in the fake "+trap+" login:\n"+s, 10*time.Minute)
+			}
 		}()
 	}
 }
@@ -174,7 +199,7 @@ func main() {
 	}
 	l := slog.New(slog.NewJSONHandler(f, nil))
 	log.Printf("honeypot on %s, logging to %s", ln.Addr(), *logPath)
-	al := newAlerter(l)
+	al, in := newAlerter(l), &lure{}
 	if u := os.Getenv("NTFY_URL"); u != "" {
 		al.channel("ntfy", ntfy(u))
 	}
@@ -188,13 +213,17 @@ func main() {
 		if phones, err = loadApp("app.json", os.Getenv("APP_URL"), os.Getenv("NTFY_URL")); err != nil {
 			log.Printf("phone app: %v", err)
 		}
+		al.who = st.who
+		if !slices.Contains(off, "identify") {
+			al.touched = func(ip string) { st.culprit(al, ip) }
+		}
 		phones.st, phones.stats = st, st.snapshots(*logPath, off)
 		al.channel("app", phones.alert)
 		phones.mu.Lock()
 		phones.start()
 		phones.mu.Unlock()
 		if !slices.Contains(off, "traps") {
-			startTraps(l, al)
+			startTraps(l, al, in)
 		}
 		go st.watch(al, *logPath, off, os.Getenv("HEARTBEAT_URL"))
 	}
@@ -207,9 +236,5 @@ func main() {
 		log.Printf("dashboard on http://%s", web.Addr())
 		go func() { log.Fatal(http.Serve(web, dashboard(*logPath, os.Getenv("DASH_PASSWORD"), st, phones))) }()
 	}
-	cfg := newConfig(key, l)
-	log.Fatal(serve(ln, "SSH", l, al, func(c net.Conn) {
-		// Every callback denies, so this only ever returns an error.
-		ssh.NewServerConn(c, cfg)
-	}))
+	log.Fatal(serve(ln, "SSH", l, al, sshTrap(newConfig(key, l, in), in)))
 }

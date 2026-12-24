@@ -100,6 +100,7 @@ table { width: 100%; border-collapse: collapse } th { text-align: left; font-wei
 .tries code { font: inherit; font-weight: 650; overflow-wrap: anywhere }
 
 .devices li { padding: 14px 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px }
+.devices summary { cursor: pointer; padding: 6px 0 } .devices dl { margin: 0 0 8px; display: grid; grid-template-columns: minmax(90px, max-content) minmax(0, 1fr); gap: 4px 14px; font-size: .875rem } .devices dt { color: var(--ink2) } .devices dd { margin: 0; overflow-wrap: anywhere } .devices p:empty { display: none } .tries span { overflow-wrap: anywhere }
 .devices h3 { font-size: 1rem; font-weight: 650; overflow-wrap: anywhere }
 .tag { display: inline-block; background: var(--network); color: #fff; font-size: .8125rem; font-weight: 650; border-radius: 5px; padding: 1px 7px; margin-left: 6px }
 .risk { color: var(--warn); font-weight: 650 }
@@ -124,7 +125,7 @@ form { display: flex; gap: 8px } input { flex: 1; min-width: 0; background: var(
   .lane { grid-template: 'name track value' auto / 130px 1fr 190px; align-items: center; gap: 18px } .lane .val { text-align: right }
   .hours { margin: 2px 208px 0 148px }
   .two { grid-template-columns: 1fr 1fr } .ranks { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)) }
-  .devices li { grid-template-columns: minmax(0, 1fr) 340px; align-items: center }
+  .devices li { grid-template-columns: minmax(0, 1fr) 340px; align-items: start }
   .meters { grid-template-columns: 1fr 1fr; gap: 24px 36px }
   #toast { bottom: 28px }
 }

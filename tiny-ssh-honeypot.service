@@ -3,6 +3,8 @@ Description=Tiny SSH honeypot and home network watcher
 After=network.target
 
 [Service]
+# Lets the unprivileged service ping devices, as most Linux systems do by default.
+ExecStartPre=-+/usr/sbin/sysctl -qw "net.ipv4.ping_group_range=0 2147483647"
 ExecStart=/usr/local/bin/tiny-ssh-honeypot -addr :22
 # Optional settings: see the README
 EnvironmentFile=-/etc/tiny-ssh-honeypot.env

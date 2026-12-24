@@ -19,8 +19,10 @@ const (
 
 // alerter writes alerts to the log and sends them on through its channels.
 type alerter struct {
-	l    *slog.Logger
-	kick chan struct{}
+	l       *slog.Logger
+	kick    chan struct{}
+	who     func(ip string) string // names a device at home, or returns the address
+	touched func(ip string)        // looks into whoever touched a trap
 
 	mu       sync.Mutex
 	quiet    map[string]time.Time // message -> don't repeat it before
@@ -35,7 +37,7 @@ type channel struct {
 }
 
 func newAlerter(l *slog.Logger) *alerter {
-	return &alerter{l: l, kick: make(chan struct{}, 1), quiet: map[string]time.Time{}}
+	return &alerter{l: l, who: func(ip string) string { return ip }, touched: func(string) {}, kick: make(chan struct{}, 1), quiet: map[string]time.Time{}}
 }
 
 func (a *alerter) channel(name string, send func(kind, text string) error) {
@@ -53,6 +55,15 @@ func (a *alerter) run() {
 		}
 		a.flush()
 	}
+}
+
+func (a *alerter) trap(ip, trap string) {
+	who := a.who(ip)
+	if who == ip {
+		who = "something at " + ip
+	}
+	a.add("trap", who+" tried the fake "+trap+" login", 10*time.Minute)
+	go a.touched(ip)
 }
 
 // add reports msg, unless the same message was reported within the last quiet.

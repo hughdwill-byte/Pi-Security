@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -89,12 +90,13 @@ func TestLogFile(t *testing.T) {
 }
 
 func TestTraps(t *testing.T) {
+	tel := func(c net.Conn, v *visit) { telnet(c, v, &lure{}) }
 	for _, c := range []struct {
-		handle         func(net.Conn, func(user, pw string))
+		handle         func(net.Conn, *visit)
 		send, user, pw string
 	}{
-		{telnet, "\xff\xfd\x01\xff\xfb\x1fadmin\r\nhunter2\r\x00", "admin", "hunter2"},
-		{telnet, strings.Repeat("A", 9000) + "\n\n", strings.Repeat("A", maxField+1), ""},
+		{tel, "\xff\xfd\x01\xff\xfb\x1fadmin\r\nhunter2\r\x00", "admin", "hunter2"},
+		{tel, strings.Repeat("A", 9000) + "\n\n", strings.Repeat("A", maxField), ""},
 		{camera, "DESCRIBE rtsp://x/ RTSP/1.0\r\nCSeq: 2\r\nAuthorization: Basic YWRtaW46YTpi\r\n\r\n", "admin", "a:b"},
 		{camera, "junk\r\nnot a header\r\n\r\n", "", ""},
 	} {
@@ -102,10 +104,11 @@ func TestTraps(t *testing.T) {
 		us.SetDeadline(time.Now().Add(5 * time.Second))
 		go io.Copy(io.Discard, them)
 		go func() { io.WriteString(them, c.send); time.Sleep(50 * time.Millisecond); them.Close() }()
-		var user, pw string
-		c.handle(us, func(u, p string) { user, pw = u, p })
-		if user != c.user || pw != c.pw {
-			t.Errorf("%.30q: got %.300q, %q", c.send, user, pw)
+		var buf bytes.Buffer
+		c.handle(us, &visit{l: slog.New(slog.NewJSONHandler(&buf, nil))})
+		want := fmt.Sprintf(`"user":%q,"password":%q`, c.user, c.pw)
+		if got := buf.String(); (c.user != "") != strings.Contains(got, `"login"`) || c.user != "" && !strings.Contains(got, want) {
+			t.Errorf("%.30q: got %.300s, want %.300s", c.send, got, want)
 		}
 	}
 }
@@ -138,7 +141,7 @@ func TestDevices(t *testing.T) {
 	step := func(wantAlert string, found map[string]string) {
 		t.Helper()
 		log.Reset()
-		s.update(al, found, map[string]string{spy: "cam"}, "192.0.2.1", true, true, now)
+		s.update(al, found, map[string]profile{spy: {Host: "cam"}}, "192.0.2.1", true, true, now)
 		if out := log.String(); (wantAlert == "") != (out == "") || !strings.Contains(out, wantAlert) {
 			t.Errorf("want %q, got %q", wantAlert, out)
 		}

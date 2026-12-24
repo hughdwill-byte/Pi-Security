@@ -35,7 +35,7 @@ tr + tr td { border-top: 1px solid var(--grid) }
 .scroll { overflow-x: auto } #recent { min-width: 640px } #recent td:first-child { white-space: nowrap }
 #problems { border-left: 4px solid #d9822b } #problems p { margin: 4px 0 }
 #alerts td, #devices td { vertical-align: middle } #alerts td:first-child { white-space: nowrap; width: 1% }
-#devices { min-width: 720px } #devices .new { font-weight: 600 }
+#devices { min-width: 860px } #devices td { vertical-align: top } #devices details td { font-weight: 400 } #devices summary { font-weight: 400; cursor: pointer } #devices .new { font-weight: 600 }
 #devices input { width: 150px; margin-right: 6px } input, button, select { font: inherit } #code { width: min(100%, 480px); margin: 8px 0 }
 .bar { height: 4px; background: var(--series); border-radius: 0 4px 4px 0; margin-top: 2px }
 </style>
@@ -70,6 +70,7 @@ tr + tr td { border-top: 1px solid var(--grid) }
   <div id="x" class="axis"><span id="from"></span><span id="to"></span></div>
   <details><summary>Show as table</summary><table><thead><tr><th>Starting<th class="num">Attempts</thead><tbody id="buckets"></tbody></table></details>
 </section>
+<section><h2>What visitors gave away</h2><div class="scroll"><table id="clues"></table></div></section>
 <div class="grid">
   <section><h2>Top addresses</h2><table id="topip"></table></section>
   <section><h2>Top usernames</h2><table id="topuser"></table></section>
@@ -179,8 +180,11 @@ function render() {
   top('topip', logins.map(e => e.ip))
   top('topuser', logins.map(e => e.user))
   top('toppw', logins.filter(e => 'password' in e).map(e => e.password))
+  $('clues').replaceChildren(...seen.filter(e => e.msg === 'clue').slice(-50).reverse().map(e =>
+    row(el('td', when(e.t), 'label'), el('td', e.ip), el('td', e.trap), el('td', `${e.what}: ${e.text}`))))
+  if (!$('clues').rows.length) $('clues').append(row(el('td', 'Nothing in this period', 'label')))
   $('recent').tBodies[0].replaceChildren(...logins.slice(-50).reverse().map(e =>
-    row(el('td', new Date(e.t).toLocaleString()), el('td', e.ip), el('td', e.user), el('td', e.password ?? e.pubkey), el('td', e.client))))
+    row(el('td', new Date(e.t).toLocaleString()), el('td', e.ip), el('td', e.user), el('td', e.password ?? e.pubkey ?? '(not kept)'), el('td', e.client))))
 }
 
 function tip() {
@@ -219,8 +223,21 @@ async function network() {
     // Don't redraw while a name is being typed.
     if (!$('devices').contains(document.activeElement)) $('devices').tBodies[0].replaceChildren(...Object.entries(devices)
       .sort(([, a], [, b]) => a.Known - b.Known || b.Last.localeCompare(a.Last)).map(([mac, d]) => {
-        const name = el('td', d.Name || d.Host || 'Unknown', d.Known ? '' : 'new'), form = el('form'), input = el('input'), button = el('button', d.Known ? 'Rename' : "It's mine")
+        const name = el('td', d.Name || d.Host || (d.Kind ? 'Probably ' + d.Kind : 'Unknown'), d.Known ? '' : 'new'), form = el('form'), input = el('input'), button = el('button', d.Known ? 'Rename' : "It's mine")
         if (!d.Known) name.append(el('div', 'Not confirmed as yours', 'label'))
+        if (d.Kind && (d.Name || d.Host)) name.append(el('div', 'Probably ' + d.Kind, 'label'))
+        if (d.Vendor) name.append(el('div', 'Made by ' + d.Vendor, 'label'))
+        const more = el('details'), look = el('button', 'Look closer'), facts = el('table')
+        more.open = opened.has(mac); more.ontoggle = () => more.open ? opened.add(mac) : opened.delete(mac)
+        facts.append(...(d.Info ?? []).map(f => row(el('td', f.K, 'label'), el('td', f.V))))
+        look.type = 'button'
+        look.onclick = async () => {
+          look.disabled = true; look.textContent = 'Looking, about 15 seconds…'; opened.add(mac)
+          const r = await fetch('/network', {method: 'POST', body: new URLSearchParams({mac, do: 'look'})}).catch(() => ({}))
+          if (!r.ok) { look.disabled = false; look.textContent = 'Failed, try again'; return }
+          look.blur(); clearTimeout(timer); network()
+        }
+        more.append(el('summary', 'Details'), facts, look); name.append(more)
         for (const o of d.Open ?? []) name.append(el('div', `Open: ${o}`, 'label'))
         input.value = d.Name || d.Host; input.maxLength = 60; input.setAttribute('aria-label', `Name for ${mac}`)
         form.append(input, button)
@@ -237,6 +254,7 @@ async function network() {
   timer = setTimeout(network, 15000)
 }
 let timer
+const opened = new Set()
 
 async function phoneApp(what) {
   const r = await fetch('/app', what ? {method: 'POST', body: new URLSearchParams({do: what})} : {}).catch(() => ({}))

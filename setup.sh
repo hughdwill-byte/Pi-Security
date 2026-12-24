@@ -61,6 +61,20 @@ if ! systemctl is-active -q tiny-ssh-honeypot; then
 	sudo journalctl -u tiny-ssh-honeypot -n 20 --no-pager
 	exit 1
 fi
+# Infected-device alerts need a list of malware sites, chosen as in watch.go and downloaded.
+G=/etc/pihole/gravity.db
+if command -v pihole >/dev/null && sudo test -f $G && [ "$(sudo sqlite3 $G "SELECT count(*) FROM adlist WHERE enabled AND number > 0 AND (address LIKE '%/tif%'
+	OR address||ifnull(comment,'') LIKE '%malware%' OR address||ifnull(comment,'') LIKE '%phishing%' OR address||ifnull(comment,'') LIKE '%threat%')")" = 0 ]; then
+	echo "Adding a malware and scam list to Pi-hole. This can take a few minutes..."
+	# shellcheck disable=SC2024 # the log belongs to you, not root
+	if sudo sqlite3 -cmd '.timeout 10000' $G "INSERT INTO adlist (address, comment) VALUES
+		('https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.medium.txt', 'Malware and scams, added by Pi Security')
+		ON CONFLICT DO UPDATE SET enabled = 1" && sudo pihole -g >pihole-lists.log 2>&1; then
+		echo "Malware list added."
+	else
+		echo "PROBLEM: the malware list was not added. Everything else works. See $PWD/pihole-lists.log"
+	fi
+fi
 echo
 echo "ALL DONE on $(hostname)"
 echo "  Real SSH:       ssh -p 2200 $USER@$(hostname)"

@@ -36,7 +36,7 @@ const icon = name => {
 const SECTIONS = {overview: 'Home', traps: 'Traps', pihole: 'Pi-hole', network: 'Network', pi: 'The Pi'}
 const KINDS = {
   trap: ['traps', 'Trap touched'], threat: ['pihole', 'Malware site blocked'], device: ['network', 'New device'],
-  router: ['network', 'Router changed'], checkup: ['network', 'Weekly check-up'], login: ['pi', 'Login to the Pi'],
+  router: ['network', 'Router changed'], clues: ['traps', 'What the visitor gave away'], checkup: ['network', 'Weekly check-up'], login: ['pi', 'Login to the Pi'],
 }
 const section = a => KINDS[a.kind]?.[0] ?? 'pi'
 const colours = (e, name) => { e.style.setProperty('--c', `var(--${name})`); e.style.setProperty('--mark', `var(--${name}-mark)`); e.style.setProperty('--m', `var(--${name}-mark)`); return e }
@@ -254,6 +254,7 @@ function meter(name, value, part, note) {
 const dayOf = list => sum(list.slice(-24))
 const unknown = () => Object.values(data.devices).filter(d => !d.Known).length
 const alertsIn = name => data.alerts.filter(a => section(a) === name)
+const whose = ip => { const d = Object.values(data.devices).filter(d => d.IP === ip).sort((a, b) => b.Last.localeCompare(a.Last))[0]; return d?.Name || d?.Host || (d?.Kind ? 'Probably ' + d.Kind : '') }
 const offline = () => !demo && now() - data.t > 5400
 const share = () => { const t = dayOf(data.pihole.total); return t ? Math.round(100 * dayOf(data.pihole.blocked) / t) : 0 }
 
@@ -280,10 +281,12 @@ const pages = {
   },
   traps() {
     const t = data.traps, n = sum(t.conns)
-    return [band(n ? `${plural(n, 'visit')} to your traps` : 'Nobody has touched the traps', n ? `From ${plural(t.sources, 'address', 'addresses')} in the past week. Nobody gets in: every login is refused.` : 'The fake logins are waiting. Nothing at home should ever use them.'),
+    return [band(n ? `${plural(n, 'visit')} to your traps` : 'Nobody has touched the traps', n ? `From ${plural(t.sources, 'address', 'addresses')} in the past week. Nobody gets in: the computer behind them is fake.` : 'The fake logins are waiting. Nothing at home should ever use them.'),
       el('div', {cls: 'body'}, bars('traps', 'Login attempts', 'attempt', t.logins),
-        el('div', {cls: 'ranks'}, ranking('Which trap', t.byTrap, 'No visits yet.'), ranking('Who came', t.ips, 'No visits yet.')),
+        el('div', {cls: 'ranks'}, ranking('Which trap', t.byTrap, 'No visits yet.'), ranking('Who came', t.ips.map(r => ({...r, name: whose(r.name) ? `${whose(r.name)} (${r.name})` : r.name})), 'No visits yet.')),
         el('div', {cls: 'ranks'}, ranking('Usernames tried', t.users, 'None yet.'), ranking('Passwords tried', t.passwords, 'None yet.')),
+        panel('What they gave away', el('p', {cls: 'muted', textContent: 'Some guesses open a fake computer. It runs nothing, but records what they do.'}), t.clues?.length ? el('ul', {cls: 'tries'}, ...t.clues.slice(0, memory.clues ? 40 : 10).map(c => el('li', {}, el('span', {}, `${c.what}: `, el('code', c.text)), el('span', {cls: 'muted', textContent: c.trap}), el('span', {cls: 'muted', textContent: whose(c.ip) || c.ip}), el('span', {cls: 'muted', textContent: when(c.t)})))) : el('p', {cls: 'muted', textContent: 'Nothing yet.'}),
+          t.clues?.length > 10 && !memory.clues && button(`Show all ${t.clues.length}`, () => { memory.clues = true; render() }, 'btn quiet')),
         panel('Latest attempts', t.recent.length ? el('ul', {cls: 'tries'}, ...t.recent.map(r => el('li', {}, el('span', {}, el('code', r.user || '(empty)'), ' with ', el('code', r.pass || '(empty)')), el('span', {cls: 'muted', textContent: r.trap}), el('span', {cls: 'muted', textContent: r.ip}), el('span', {cls: 'muted', textContent: when(r.t)})))) : el('p', {cls: 'muted', textContent: 'No login attempts yet.'})),
         panel('Trap alerts', alertList(alertsIn('traps'), 'traps')))]
   },
@@ -301,15 +304,23 @@ const pages = {
     return [band(n ? `${plural(n, 'device')} to confirm` : `${plural(list.length, 'device')}, all yours`, n ? "Name the ones you recognise. If one isn't yours, change your Wi-Fi password." : 'You get an alert when something new joins.'),
       el('div', {cls: 'body'},
         panel('Devices', el('ul', {cls: 'devices'}, ...list.map(([mac, d]) => {
-          const last = Date.parse(d.Last) / 1000, name = d.Name || d.Host || 'Unknown device'
+          const last = Date.parse(d.Last) / 1000, kind = d.Kind ? 'Probably ' + d.Kind : '', name = d.Name || d.Host || kind || 'Unknown device'
           const input = el('input', {value: d.Name || d.Host, maxLength: 60, placeholder: 'Name', attrs: {'aria-label': `Name for ${name}`}}), go = el('button', {textContent: d.Known ? 'Rename' : "It's mine", cls: d.Known ? 'btn quiet' : 'btn'})
           const form = el('form', {onsubmit: async e => {
             e.preventDefault(); go.disabled = true
             try { await send({do: 'name', mac, name: input.value}); if (!demo) { d.Name = input.value; d.Known = true; input.blur(); toast(`Saved as ${input.value || 'yours'}.`); render() } } catch { toast("That didn't save. Check your connection and try again.") }
             go.disabled = false
           }}, input, go)
-          return el('li', {}, el('div', {}, el('h3', {}, name, !d.Known && el('span', {cls: 'tag', textContent: 'New'})), el('p', {cls: 'muted small', textContent: `${d.IP}, ${data.t - last < 600 ? 'here now' : 'last seen ' + when(last).replace(/^[TY]/, c => c.toLowerCase())}` }), el('p', {cls: 'muted small', textContent: mac}),
-            ...(d.Open ?? []).map(o => el('p', {cls: 'risk small', textContent: `Open: ${o}`}))), form)
+          const look = button('Look closer', async () => {
+            if (demo) return toast('This is sample data, so there is nothing to look at.')
+            look.disabled = true; look.textContent = 'Looking'; memory['d' + mac] = true
+            try { await send({do: 'look', mac}); toast('Your Pi is checking it now. The details update in about 20 seconds.') } catch { toast("That didn't send. Check your connection and try again."); look.disabled = false; look.textContent = 'Look closer' }
+          }, 'btn quiet')
+          const more = el('details', {open: !!memory['d' + mac], ontoggle: e => { memory['d' + mac] = e.target.open }}, el('summary', 'Details'),
+            el('dl', {}, ...(d.Info ?? []).flatMap(f => [el('dt', f.K), el('dd', f.V)])),
+            el('p', {cls: 'muted small', textContent: Date.parse(d.Looked) > 0 ? `Checked ${when(Date.parse(d.Looked) / 1000)}. Devices describe themselves, so they can lie.` : 'Not checked yet.'}), look)
+          return el('li', {}, el('div', {}, el('h3', {}, name, !d.Known && el('span', {cls: 'tag', textContent: 'New'})), el('p', {cls: 'small', textContent: [name !== kind && kind, d.Vendor && 'made by ' + d.Vendor].filter(Boolean).join(', ').replace(/^m/, 'M')}), el('p', {cls: 'muted small', textContent: `${d.IP}, ${data.t - last < 600 ? 'here now' : 'last seen ' + when(last).replace(/^[TY]/, c => c.toLowerCase())}` }), el('p', {cls: 'muted small', textContent: mac}),
+            ...(d.Open ?? []).map(o => el('p', {cls: 'risk small', textContent: `Open: ${o}`})), more), form)
         }))),
         panel('Weekly check-up', el('p', data.checkup > 0 ? `Last done ${when(data.checkup)}. ${risky.length ? `${plural(risky.length, 'device')} left a risky service open, marked in the list above.` : 'No risky services were open.'}` : 'The first one runs an hour after setup.'), el('p', {cls: 'muted', textContent: data.router ? `Router: ${data.router}` : 'The router has not been found yet.'})),
         panel('Network alerts', alertList(alertsIn('network'), 'network')))]
@@ -317,7 +328,7 @@ const pages = {
   pi() {
     const s = data.system, gb = n => n < 1e9 ? Math.round(n / 1e6) + ' MB' : (n / 1e9).toFixed(1) + ' GB', used = (s.memTotal - s.memFree) / s.memTotal, disk = (s.diskTotal - s.diskFree) / s.diskTotal, bad = Object.entries(data.problems)
     const up = s.uptime > 172800 ? `${Math.floor(s.uptime / 86400)} days` : plural(Math.max(1, Math.floor(s.uptime / 3600)), 'hour')
-    const features = {traps: 'Traps', devices: 'New devices', threats: 'Infected devices', router: 'Router check', logins: 'Logins to the Pi', checkup: 'Weekly check-up'}
+    const features = {traps: 'Traps', devices: 'New devices', identify: 'Device details', threats: 'Infected devices', router: 'Router check', logins: 'Logins to the Pi', checkup: 'Weekly check-up'}
     return [band(bad.length ? `${plural(bad.length, 'check')} not working` : 'The Pi is healthy', s.uptime ? `Running for ${up} without a restart.` : null),
       el('div', {cls: 'body'},
         bad.length > 0 && panel('Needs fixing', el('ul', {cls: 'checks'}, ...bad.map(([k, v]) => el('li', {}, el('strong', k), el('span', {cls: 'bad', textContent: v}))))),
@@ -365,8 +376,8 @@ async function showDemo() {
   data = await (await fetch('demo.json')).json(); demo = true
   const shift = Math.floor((now() - data.t) / 3600) * 3600 // move it to the present, in whole hours
   data.t += shift; data.hour += shift / 3600; data.checkup += shift
-  for (const x of [...data.alerts, ...data.traps.recent]) x.t += shift
-  for (const d of Object.values(data.devices)) for (const k of ['First', 'Last']) d[k] = new Date(Date.parse(d[k]) + shift * 1000).toISOString()
+  for (const x of [...data.alerts, ...data.traps.recent, ...data.traps.clues]) x.t += shift
+  for (const d of Object.values(data.devices)) for (const k of ['First', 'Last', 'Looked']) d[k] = new Date(Date.parse(d[k]) + shift * 1000).toISOString()
   render()
 }
 

@@ -31,8 +31,8 @@ func TestHoneypot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	cfg := newConfig(key, l)
-	go serve(ln, "SSH", l, newAlerter(l), func(c net.Conn) { ssh.NewServerConn(c, cfg) })
+	in := &lure{}
+	go serve(ln, "SSH", l, newAlerter(l), sshTrap(newConfig(key, l, in), in))
 
 	_, err = ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{
 		User: "root",

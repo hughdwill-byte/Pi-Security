@@ -35,14 +35,19 @@ const (
 )
 
 type device struct {
-	IP, Host, Name string
-	Known          bool
-	First, Last    time.Time
-	Open           []string // risky services found by the weekly check-up
+	IP, Name    string
+	Known       bool
+	First, Last time.Time
+	Open        []string // risky services found by the weekly check-up
+	profile
 }
 
 func (d *device) label() string {
-	if n := cmp.Or(d.Name, d.Host); n != "" {
+	n := d.Name
+	if n == "" && d.Kind != "" { // not named yet, so say what it seems to be
+		n = strings.TrimPrefix(d.Host+", probably "+d.Kind, ", ")
+	}
+	if n = cmp.Or(n, d.Host); n != "" {
 		return n + " (" + d.IP + ")"
 	}
 	return d.IP
@@ -53,6 +58,8 @@ type state struct {
 	mu       sync.Mutex
 	path     string
 	problems map[string]string // check -> why it isn't working
+	looking  map[string]bool   // MACs being identified now
+	reported map[string]time.Time
 
 	Started, Checkup time.Time
 	Router           string // address and MAC
@@ -61,7 +68,7 @@ type state struct {
 }
 
 func loadState(path string) (*state, error) {
-	s := &state{path: path, problems: map[string]string{}, Started: time.Now(), LastQuery: -2, Devices: map[string]*device{}}
+	s := &state{path: path, problems: map[string]string{}, looking: map[string]bool{}, reported: map[string]time.Time{}, Started: time.Now(), LastQuery: -2, Devices: map[string]*device{}}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return s, nil
@@ -112,7 +119,13 @@ func (s *state) serveNetwork(w http.ResponseWriter, r *http.Request) {
 
 func (s *state) nameDevice(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	if !s.name(r.FormValue("mac"), r.FormValue("name"), r.FormValue("known") == "true") {
+	ok := false
+	if r.FormValue("do") == "look" {
+		ok = s.identify(r.FormValue("mac")) == nil
+	} else {
+		ok = s.name(r.FormValue("mac"), r.FormValue("name"), r.FormValue("known") == "true")
+	}
+	if !ok {
 		http.Error(w, "no such device", http.StatusNotFound)
 	}
 }
@@ -123,20 +136,25 @@ func (s *state) name(mac, name string, known bool) bool {
 	d := s.Devices[mac]
 	if d != nil {
 		d.Name, d.Known = clean(name), known
+		if known {
+			d.forgetSites()
+		}
 		s.save()
 	}
 	return d != nil
 }
 
 // clean makes a name from the network safe to put in an alert.
-func clean(s string) string {
+func clean(s string) string { return printable(s, 60) }
+
+func printable(s string, n int) string {
 	s = strings.Map(func(r rune) rune {
 		if !unicode.IsPrint(r) {
 			return -1
 		}
 		return r
 	}, s)
-	return strings.ToValidUTF8(s[:min(len(s), 60)], "")
+	return strings.ToValidUTF8(s[:min(len(s), n)], "")
 }
 
 // watch runs every check that isn't named in off.
@@ -152,7 +170,7 @@ func (s *state) watch(al *alerter, logPath string, off []string, heartbeat strin
 	}
 	for n := 0; ; n++ {
 		if on("devices") || on("router") || on("checkup") {
-			s.problem("Device list", s.scan(al, on("devices"), on("router")))
+			s.problem("Device list", s.scan(al, on("devices"), on("router"), on("identify")))
 		}
 		if on("threats") {
 			s.problem("Infected device check", s.threats(al))
@@ -242,7 +260,7 @@ func sweep(iface string) error {
 	return nil
 }
 
-func (s *state) scan(al *alerter, devices, router bool) error {
+func (s *state) scan(al *alerter, devices, router, identify bool) error {
 	routes, err := os.ReadFile("/proc/net/route")
 	if err != nil {
 		return err
@@ -259,25 +277,36 @@ func (s *state) scan(al *alerter, devices, router bool) error {
 		return err
 	}
 	found := neighbours(string(arp), iface)
-	hosts := map[string]string{}
-	for mac, ip := range found {
-		s.mu.Lock()
-		d := s.Devices[mac]
-		s.mu.Unlock()
-		if d == nil || d.IP != ip {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			if names, err := net.DefaultResolver.LookupAddr(ctx, ip); err == nil {
-				hosts[mac] = clean(strings.TrimSuffix(names[0], "."))
+	profiles := map[string]profile{}
+	if identify {
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		n := 0
+		for mac, ip := range found {
+			s.mu.Lock()
+			d := s.Devices[mac]
+			fresh := d != nil && !d.Looked.IsZero()
+			known := d != nil && d.Known
+			s.mu.Unlock()
+			if fresh || n >= 8 && d != nil || n >= 32 { // 8 a minute, but new ones at once so that the alert can say what they are
+				continue
 			}
-			cancel()
+			n++
+			wg.Go(func() {
+				p := look(mac, ip, gw.String(), piholeDB, !known)
+				mu.Lock()
+				profiles[mac] = p
+				mu.Unlock()
+			})
 		}
+		wg.Wait()
 	}
-	s.update(al, found, hosts, gw.String(), devices, router, time.Now())
+	s.update(al, found, profiles, gw.String(), devices, router, time.Now())
 	return nil
 }
 
 // update compares what is on the network now with what was there before.
-func (s *state) update(al *alerter, found, hosts map[string]string, gw string, devices, router bool, now time.Time) {
+func (s *state) update(al *alerter, found map[string]string, profiles map[string]profile, gw string, devices, router bool, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for mac, ip := range found {
@@ -294,19 +323,23 @@ func (s *state) update(al *alerter, found, hosts map[string]string, gw string, d
 			if len(s.Devices) >= maxDevices {
 				continue
 			}
-			d = &device{First: now, IP: ip, Host: hosts[mac]}
+			d = &device{First: now, IP: ip, profile: profiles[mac]}
 			s.Devices[mac] = d
 			if devices && now.Sub(s.Started) > learning {
 				msg := "new device on your network: " + d.label() + ", " + mac
-				if b, err := strconv.ParseUint(mac[:2], 16, 8); err == nil && b&2 != 0 {
+				if d.Vendor != "" {
+					msg += ", made by " + d.Vendor
+				}
+				if private(mac) {
 					msg += ". It hides its real address, as phones do, so it may be one you know"
 				}
 				al.add("device", msg, time.Hour)
 			}
 		}
-		if d.IP != ip {
-			d.IP, d.Host = ip, cmp.Or(hosts[mac], d.Host)
+		if p, ok := profiles[mac]; ok {
+			d.learn(p)
 		}
+		d.IP = ip
 		d.Last = now
 	}
 	maps.DeleteFunc(s.Devices, func(_ string, d *device) bool { return now.Sub(d.Last) > forget })
@@ -406,7 +439,7 @@ func (s *state) threatsIn(al *alerter, piholeDB, gravityDB string) error {
 	return nil
 }
 
-// who names the device at an address.
+// who names the device at an address, or returns the address.
 func (s *state) who(ip string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

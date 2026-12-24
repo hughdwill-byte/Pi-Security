@@ -53,6 +53,8 @@ flowchart LR
 |---|---|
 | [`main.go`](main.go) | The SSH trap and the dashboard server |
 | [`traps.go`](traps.go) | The Telnet, file sharing and camera traps |
+| [`shell.go`](shell.go), [`smb.go`](smb.go) | The fake computer behind the logins, and fake file sharing |
+| [`identify.go`](identify.go) | Works out what a device is: names, maker, ping and open services |
 | [`watch.go`](watch.go) | Devices, router, malware lookups, logins and the weekly check-up |
 | [`alert.go`](alert.go) | Phone alerts, and a log that can't fill the memory card |
 | [`app.go`](app.go), [`stats.go`](stats.go), [`push.go`](push.go) | The Pi's side of the phone app: encrypted link, numbers and notifications |
@@ -62,14 +64,15 @@ flowchart LR
 | [`harden.sh`](harden.sh) | Optional: updates, key-only logins and a firewall |
 | [`tiny-ssh-honeypot.service`](tiny-ssh-honeypot.service) | Runs it with few permissions and a memory limit |
 
-It is one Go program whose only dependency is Go's own [`x/crypto/ssh`](https://pkg.go.dev/golang.org/x/crypto/ssh).
+It is one Go program that only depends on Go's own extra packages, for
+[SSH](https://pkg.go.dev/golang.org/x/crypto/ssh) and [network messages](https://pkg.go.dev/golang.org/x/net).
 
 ## Install it on your own Pi
 
 You need a Pi running 64-bit Raspberry Pi OS that you can log in to over SSH, and
 [Go](https://go.dev/dl/) on your computer. Replace `you@your-pi` with your own login.
 
-1. **Optional, for infected-device alerts:** [set up Pi-hole and a malware list](docs/guide.md#pi-hole) first.
+1. **Optional, for infected-device alerts:** [install Pi-hole](docs/guide.md#pi-hole) first. The setup adds a malware list.
 
 2. **Build it.** In this folder on your computer, on Mac or Linux:
 
@@ -131,19 +134,21 @@ These go in `/etc/tiny-ssh-honeypot.env`, then run `sudo systemctl restart tiny-
 | `NTFY_URL=https://ntfy.sh/your-topic` | Where alerts go. Anyone who knows the topic can read them, so keep it long and random. |
 | `HEARTBEAT_URL=https://...` | An address to contact every five minutes, for the [offline alert](docs/guide.md#offline-alert). |
 | `APP_URL=https://...` | Your own copy of the phone app, if you don't want to use this repo's. |
-| `OFF=checkup,router` | Turns features off: `traps`, `devices`, `threats`, `router`, `logins`, `checkup`. |
+| `OFF=checkup,router` | Turns features off: `traps`, `devices`, `identify`, `threats`, `router`, `logins`, `checkup`. |
 
 ## Design choices
 
-- **There is no way in through the traps.** Every login is refused. There is no shell behind
-  them, fake or real.
+- **There is no way in through the traps.** Some guesses seem to work, but what they open is a fake:
+  it answers from a short list, can't run or download anything, and can't be used to reach other
+  computers. At most 8 visitors at once get in, for 3 minutes.
 - **Nothing from the network is trusted.** Names, passwords and lookups are cut to size, kept
   out of commands and database queries, and only ever shown as plain text.
 - **It has very little power.** It runs as a throwaway user that can open low ports, write to
   its own folder, and *read* Pi-hole's records and the login journal. It can't change either.
   The traps share that access, a trade-off for keeping this to one small program.
 - **It can't starve the Pi.** Connections, memory and log size are all capped. In a 12-second
-  flood on a development machine, the SSH trap refused 39,000 logins and peaked at 33 MB.
+  flood on a development machine, with 3,000 visits to the fake
+  computer each trying to upload 8 MB, the SSH trap refused 150,000 logins and peaked at 35 MB.
 - **It admits when it's blind.** If a check stops working, the dashboard and the weekly summary say so.
 - **Setup proves you can get back in** before it changes SSH or the firewall for good.
 - **The phone app can't be read on the way.** The Pi encrypts everything with a key that only
@@ -181,6 +186,6 @@ Your real SSH is back on port 22. The log stays in `/var/lib/tiny-ssh-honeypot`.
 go test ./...
 ```
 
-They log in to the traps for real and check that nobody gets in, then stage each incident and
+They log in to the traps for real and check that nothing they type is ever run, then stage each incident and
 check its alert: a new device, a changed router, a malware lookup and an open port. The malware
 test needs `sqlite3` and is skipped without it.

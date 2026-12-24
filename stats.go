@@ -57,6 +57,14 @@ type hit struct {
 	Trap string `json:"trap"`
 }
 
+type clueEntry struct {
+	T    int64  `json:"t"`
+	IP   string `json:"ip"`
+	Trap string `json:"trap"`
+	What string `json:"what"`
+	Text string `json:"text"`
+}
+
 type alertEntry struct {
 	T    int64  `json:"t"`
 	Kind string `json:"kind"`
@@ -70,10 +78,12 @@ func logStats(logPath string, now time.Time) (traps map[string]any, alerts []ale
 	byTrap, ips, users, pws := map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}
 	recent := []hit{}
 	alerts = []alertEntry{}
+	clues := []clueEntry{}
 	for line := range bytes.Lines(append(tail(logPath+".1"), tail(logPath)...)) {
 		var e struct {
-			Time                                                          time.Time
-			Msg, Remote, Trap, Client, User, Password, Pubkey, Kind, Text string
+			Time                                                      time.Time
+			Msg, Remote, Trap, Client, User, Pubkey, Kind, Text, What string
+			Password                                                  *string
 		}
 		if json.Unmarshal(line, &e) != nil {
 			continue
@@ -91,23 +101,30 @@ func logStats(logPath string, now time.Time) (traps map[string]any, alerts []ale
 		case "login":
 			logins[h]++
 			users[e.User]++
-			if e.Pubkey == "" {
-				pws[e.Password]++
+			pass := e.Pubkey
+			if e.Password != nil {
+				pass = *e.Password
+				pws[pass]++
+			} else if pass == "" {
+				pass = "(not kept)" // file sharing only sends proof of a password
 			}
 			trap := "SSH"
 			if !strings.HasPrefix(e.Client, "SSH-") {
 				trap = e.Client
 			}
-			recent = append(recent, hit{e.Time.Unix(), ip, e.User, cmp.Or(e.Password, e.Pubkey), trap})
+			recent = append(recent, hit{e.Time.Unix(), ip, e.User, pass, trap})
+		case "clue":
+			clues = append(clues, clueEntry{e.Time.Unix(), ip, e.Trap, e.What, short(e.Text, 300)})
 		case "alert":
 			alerts = append(alerts, alertEntry{e.Time.Unix(), e.Kind, e.Text})
 		}
 	}
 	slices.Reverse(recent)
 	slices.Reverse(alerts)
+	slices.Reverse(clues)
 	return map[string]any{
 		"logins": logins, "conns": conns, "byTrap": top(byTrap, 8), "ips": top(ips, 8), "sources": len(ips),
-		"users": top(users, 8), "passwords": top(pws, 8), "recent": recent[:min(len(recent), 15)],
+		"users": top(users, 8), "passwords": top(pws, 8), "recent": recent[:min(len(recent), 15)], "clues": clues[:min(len(clues), 40)],
 	}, alerts[:min(len(alerts), 60)]
 }
 

@@ -30,8 +30,16 @@ Alerts of the same kind are grouped if they arrive within 10 minutes of each oth
 | 445 | Windows file sharing | Ransomware spreading between computers |
 | 554 | A security camera | People and bots hunting for cameras |
 
-**How it works.** Every login is refused, and the usernames and passwords tried are recorded for
-the dashboard. File sharing only records that something connected.
+**How it works.** Usernames and passwords are recorded, and refused. But every fourth guess from an
+address on SSH or Telnet seems to work, and opens a fake computer. It runs nothing: it compares what
+is typed with a short list of prepared answers. A second alert then says what the visitor gave away:
+
+- **SSH and Telnet:** every command, the addresses it tried to download from or connect to, its
+  software, and sometimes its language.
+- **File sharing:** the visitor's computer name, domain and username. The proof of their password
+  is not kept.
+- **Camera:** the video address it asked for, and its software.
+- **From inside your home:** the Pi also [looks closer](#new-devices) at the device that did it.
 
 **If you get an alert.** Find the address in the dashboard's device list. If it's yours, ask
 whoever uses it whether they were scanning the network. Some routers, antivirus programs and
@@ -47,6 +55,20 @@ change its password.
 **How it works.** Once a minute, the Pi sends one tiny packet to every address on the network.
 To deliver it, the Pi has to ask "who has this address?", and even devices that ignore the
 packet answer that. Each one is remembered by its hardware (MAC) address.
+
+**What is it?** The Pi asks each device about itself, which takes about 10 seconds, and puts a best
+guess in the alert. To ask again, open **Details** under a device and press **Look closer**. It
+gathers:
+
+- its name, from your router, Pi-hole, Bonjour and Windows
+- its maker, which needs Pi-hole, and often the model
+- whether it answers a ping, and the services it has open, with their greetings and page titles
+- the sites it looks up most, from Pi-hole. This is only for devices you haven't confirmed, and
+  is deleted once you press **It's mine**.
+
+It only asks what any device on your Wi-Fi could, and never tries a password. Some antivirus
+programs may mention it. Devices describe themselves, so treat the answers as clues, not proof.
+To only do this when you press the button, add `OFF=identify` to the settings.
 
 **If you get an alert.** If you know the device, open the dashboard, name it and press **It's
 mine**. If not, change your Wi-Fi password, which disconnects everyone.
@@ -147,7 +169,7 @@ for new ones while you're looking at it, and the Pi leaves a set every hour. Not
 the Pi to Apple, Google or Mozilla, encrypted so that only your phone can read them.
 
 **Keep the code private.** Anyone who has it can see your devices, alerts and the passwords tried
-on the traps, and can name devices. They can't log in to the Pi or change anything else. If a phone
+on the traps, and can name devices or look closer at them. They can't log in to the Pi or change anything else. If a phone
 is lost, press **Disconnect all devices** on the dashboard and connect the others again.
 
 **What it can't do.** It needs the Pi to be online: if not, it shows the last numbers and when they
@@ -162,18 +184,17 @@ Pi-hole answers your devices' website lookups and refuses the bad ones.
 
 1. Give the Pi a fixed address in your router's settings, then install
    [Pi-hole](https://docs.pi-hole.net/main/basic-install/) version 6 on it.
-2. In Pi-hole's web page, open **Lists** and add this malware and scam list as a blocklist:
+2. Run `setup.sh`, again if you already have. It adds this malware and scam list, unless you have
+   one, and lets the alerts read Pi-hole's records:
 
    ```text
    https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.medium.txt
    ```
 
-3. Under **Tools → Update Gravity**, update the lists.
-4. In your router's settings, set the DNS server to the Pi's address.
+3. In your router's settings, set the DNS server to the Pi's address.
 
 Any list counts as a malware list if its address or comment contains `malware`, `phishing` or
-`threat`, or it is one of HaGeZi's `tif` lists. If you add Pi-hole after this project, run
-`setup.sh` again from port 2200 so it is allowed to read Pi-hole's records.
+`threat`, or it is one of HaGeZi's `tif` lists. Run `setup.sh` from port 2200 when updating.
 
 ## Locking down the Pi
 

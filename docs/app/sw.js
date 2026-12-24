@@ -1,8 +1,8 @@
 // Shows notifications, and keeps a copy of the page so it opens without internet.
 const FILES = ['./', 'app.js', 'style.css', 'manifest.json', 'font.woff2', 'icon-192.png']
 const TITLES = {trap: 'Something touched a trap', threat: 'Malware site blocked', device: 'New device at home',
-  router: 'Your router changed', login: 'Login to your Pi', checkup: 'Weekly check-up', test: 'Home watch'}
-const SECTION = {trap: 'traps', threat: 'pihole', device: 'network', router: 'network', checkup: 'network', login: 'pi'}
+  router: 'Your router changed', login: 'Login to your Pi', checkup: 'Weekly check-up', clues: 'What the visitor gave away', test: 'Home watch'}
+const SECTION = {trap: 'traps', clues: 'traps', threat: 'pihole', device: 'network', router: 'network', checkup: 'network', login: 'pi'}
 
 self.addEventListener('install', e => {
   self.skipWaiting()
