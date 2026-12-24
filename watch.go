@@ -112,15 +112,20 @@ func (s *state) serveNetwork(w http.ResponseWriter, r *http.Request) {
 
 func (s *state) nameDevice(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	if !s.name(r.FormValue("mac"), r.FormValue("name"), r.FormValue("known") == "true") {
+		http.Error(w, "no such device", http.StatusNotFound)
+	}
+}
+
+func (s *state) name(mac, name string, known bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	d := s.Devices[r.FormValue("mac")]
-	if d == nil {
-		http.Error(w, "no such device", http.StatusNotFound)
-		return
+	d := s.Devices[mac]
+	if d != nil {
+		d.Name, d.Known = clean(name), known
+		s.save()
 	}
-	d.Name, d.Known = clean(r.FormValue("name")), r.FormValue("known") == "true"
-	s.save()
+	return d != nil
 }
 
 // clean makes a name from the network safe to put in an alert.

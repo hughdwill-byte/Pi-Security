@@ -32,7 +32,7 @@ func TestHoneypot(t *testing.T) {
 	}
 	defer ln.Close()
 	cfg := newConfig(key, l)
-	go serve(ln, "SSH", l, newAlerter("", l), func(c net.Conn) { ssh.NewServerConn(c, cfg) })
+	go serve(ln, "SSH", l, newAlerter(l), func(c net.Conn) { ssh.NewServerConn(c, cfg) })
 
 	_, err = ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{
 		User: "root",
@@ -62,7 +62,7 @@ func TestDashboard(t *testing.T) {
 	if err := os.WriteFile(path, []byte("old\nnew\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h := dashboard(path, "", nil)
+	h := dashboard(path, "", nil, nil)
 	for _, c := range []struct {
 		host, path, rng string
 		code            int
@@ -95,7 +95,7 @@ func TestDashboardPassword(t *testing.T) {
 	if err := os.WriteFile(path, []byte("x\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h := dashboard(path, "s3cret", nil)
+	h := dashboard(path, "s3cret", nil, nil)
 	for pw, code := range map[string]int{"s3cret": 200, "wrong": 401, "": 401} {
 		for _, host := range []string{"192.0.2.1:8080", "localhost:8080"} {
 			r := httptest.NewRequest("GET", "/log", nil)

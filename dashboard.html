@@ -36,7 +36,7 @@ tr + tr td { border-top: 1px solid var(--grid) }
 #problems { border-left: 4px solid #d9822b } #problems p { margin: 4px 0 }
 #alerts td, #devices td { vertical-align: middle } #alerts td:first-child { white-space: nowrap; width: 1% }
 #devices { min-width: 720px } #devices .new { font-weight: 600 }
-#devices input { width: 150px; margin-right: 6px } input, button, select { font: inherit }
+#devices input { width: 150px; margin-right: 6px } input, button, select { font: inherit } #code { width: min(100%, 480px); margin: 8px 0 }
 .bar { height: 4px; background: var(--series); border-radius: 0 4px 4px 0; margin-top: 2px }
 </style>
 <header>
@@ -53,6 +53,10 @@ tr + tr td { border-top: 1px solid var(--grid) }
 <section><h2>Alerts</h2><table id="alerts"></table></section>
 <section id="network" hidden><h2>Devices on your network</h2><div class="scroll"><table id="devices">
   <thead><tr><th>Device<th>Address<th>Hardware address<th>First seen<th>Last seen<th>Name it</thead><tbody></tbody></table></div></section>
+<section id="app" hidden><h2>Phone app</h2><p id="appstate"></p>
+  <p id="appcode" hidden><a id="applink" target="_blank" rel="noreferrer">Open the app on this device</a>, or paste this code into it on another one:<br>
+    <input id="code" readonly aria-label="Pairing code"> <span class="label">Treat it like a password: it shows everything on this page.</span></p>
+  <button id="pair">Connect a device</button> <button id="unpair" hidden>Disconnect all devices</button></section>
 <h2>Traps</h2>
 <div class="grid">
   <section><div class="label">Login attempts</div><div class="value" id="logins">0</div></section>
@@ -233,7 +237,19 @@ async function network() {
   timer = setTimeout(network, 15000)
 }
 let timer
+
+async function phoneApp(what) {
+  const r = await fetch('/app', what ? {method: 'POST', body: new URLSearchParams({do: what})} : {}).catch(() => ({}))
+  if (!r.ok) { if (what) $('appstate').textContent = "That didn't work. Try again."; return }
+  const a = await r.json()
+  $('app').hidden = false; $('unpair').hidden = !a.paired; $('appcode').hidden = !a.code
+  $('appstate').textContent = a.paired ? `In use. Notifications are on for ${a.phones} device${a.phones === 1 ? '' : 's'}.` : 'See all this on your phone and get its alerts, even away from home. Nothing is sent until you connect a device.'
+  if (a.code) { $('applink').href = a.link; $('code').value = a.code; $('code').select() }
+}
+$('pair').onclick = () => phoneApp('pair')
+$('unpair').onclick = () => confirm('Disconnect every phone and computer? You can connect them again with a new code.') && phoneApp('reset')
 poll()
 network()
+phoneApp()
 </script>
 </html>

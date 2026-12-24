@@ -22,7 +22,7 @@ import (
 // alerts returns an alerter without a phone, and the log it writes to.
 func alerts() (*alerter, *bytes.Buffer) {
 	var buf bytes.Buffer
-	return newAlerter("", slog.New(slog.NewJSONHandler(&buf, nil))), &buf
+	return newAlerter(slog.New(slog.NewJSONHandler(&buf, nil))), &buf
 }
 
 type roundTrip func(*http.Request) (*http.Response, error)
@@ -33,17 +33,18 @@ func TestAlerter(t *testing.T) {
 	defer func(c *http.Client) { client = c }(client)
 	synctest.Test(t, func(t *testing.T) {
 		var got []string
+		host, _ := os.Hostname()
 		down := false
 		client = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 			if down {
 				return nil, errors.New("offline")
 			}
 			b, _ := io.ReadAll(r.Body)
-			got = append(got, string(b))
+			got = append(got, strings.TrimPrefix(string(b), host+": "))
 			return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
 		})}
 		a, _ := alerts()
-		a.url, a.host = "http://ntfy.example/t", "pi"
+		a.channel("test", ntfy("http://ntfy.example/t"))
 		check := func(want ...string) {
 			t.Helper()
 			a.flush()
@@ -54,20 +55,20 @@ func TestAlerter(t *testing.T) {
 		}
 		a.add("trap", "one", time.Hour)
 		a.add("trap", "one", time.Hour)
-		check("pi: one")
+		check("one")
 		a.add("trap", "two", time.Hour)
 		a.add("trap", "three", time.Hour)
 		a.add("login", "someone", time.Hour) // another kind isn't held back
-		check("pi: someone")
+		check("someone")
 		time.Sleep(notifyEvery)
-		check("pi: two\nthree")
+		check("two\nthree")
 		down = true
 		a.add("router", "changed", time.Hour)
 		check()
 		down = false
 		check() // waits a minute before trying again
 		time.Sleep(time.Minute)
-		check("pi: changed")
+		check("changed")
 	})
 }
 
@@ -149,7 +150,7 @@ func TestDevices(t *testing.T) {
 	step("new device on your network: cam (192.0.2.7)", map[string]string{spy: "192.0.2.7"})
 	step("router changed", map[string]string{spy: "192.0.2.1"})
 
-	h := dashboard("", "", s)
+	h := dashboard("", "", s, nil)
 	post := func(mac, origin string) int {
 		r := httptest.NewRequest("POST", "/network", strings.NewReader(url.Values{"mac": {mac}, "name": {"Mum's\nphone"}, "known": {"true"}}.Encode()))
 		r.Host = "localhost:8080"

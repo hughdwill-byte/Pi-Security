@@ -10,6 +10,7 @@ Alerts of the same kind are grouped if they arrive within 10 minutes of each oth
 - [Real logins](#real-logins)
 - [Weekly check-up](#weekly-check-up)
 - [Offline alert](#offline-alert)
+- [Phone app](#phone-app)
 - [Pi-hole](#pi-hole)
 - [Locking down the Pi](#locking-down-the-pi)
 - [Safe browsing when out](#safe-browsing-when-out)
@@ -122,6 +123,38 @@ alerts you when the check-ins stop.
    ```
 
 It alerts for a lost internet connection too, since the two look the same from outside.
+
+## Phone app
+
+A web app for phones and computers, with charts for the traps, Pi-hole, your network and the Pi
+itself, every alert from the past week, and notifications. It works away from home.
+[Try it with sample data](https://hughdwill-byte.github.io/tiny-ssh-honeypot/app/#demo).
+
+**Connect a device.** At home, open the Pi's dashboard and press **Connect a device** under
+**Phone app**. Then:
+
+- **iPhone or iPad:** open the app's page in Safari, tap **Share → Add to Home Screen**, open it
+  from there and paste the code. Notifications only work from the Home Screen, on iOS 16.4 or newer.
+- **Android:** open the link, then choose **Add to Home screen** in the browser's menu.
+- **Computer:** open the link, or paste the code. Most browsers can also install it.
+
+Press **Turn on notifications** in the app. The Pi sends a test one straight away. If you also use
+the ntfy app, you'll get each alert twice, so you can unsubscribe there.
+
+**How it works.** The page on GitHub is empty until it's paired. The Pi encrypts its numbers with
+the key in your code and leaves them on an ntfy server, where the app picks them up. The app asks
+for new ones while you're looking at it, and the Pi leaves a set every hour. Notifications go from
+the Pi to Apple, Google or Mozilla, encrypted so that only your phone can read them.
+
+**Keep the code private.** Anyone who has it can see your devices, alerts and the passwords tried
+on the traps, and can name devices. They can't log in to the Pi or change anything else. If a phone
+is lost, press **Disconnect all devices** on the dashboard and connect the others again.
+
+**What it can't do.** It needs the Pi to be online: if not, it shows the last numbers and when they
+are from. The relay allows 250 messages a day, so after hours of constant use it only updates
+hourly. Anyone who can change the page on GitHub could read your code, so protect that account
+with two-step login, or host your own copy: turn on GitHub Pages for the `docs` folder of your
+fork and set `APP_URL`.
 
 ## Pi-hole
 

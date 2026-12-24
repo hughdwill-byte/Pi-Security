@@ -17,35 +17,42 @@ const (
 	maxLog      = 20 << 20         // at this size the log becomes <name>.1, replacing the previous one
 )
 
-// alerter writes alerts to the log and posts them to url (an ntfy topic).
+// alerter writes alerts to the log and sends them on through its channels.
 type alerter struct {
-	url, host string
-	l         *slog.Logger
-	kick      chan struct{}
+	l    *slog.Logger
+	kick chan struct{}
 
-	mu      sync.Mutex
-	quiet   map[string]time.Time // message -> don't repeat it before
+	mu       sync.Mutex
+	quiet    map[string]time.Time // message -> don't repeat it before
+	channels []*channel
+}
+
+type channel struct {
+	name    string
+	send    func(kind, text string) error
 	next    map[string]time.Time // kind -> don't send before
 	pending map[string][]string  // kind -> messages waiting
 }
 
-func newAlerter(url string, l *slog.Logger) *alerter {
-	host, _ := os.Hostname()
-	a := &alerter{url: url, host: host, l: l, kick: make(chan struct{}, 1),
-		quiet: map[string]time.Time{}, next: map[string]time.Time{}, pending: map[string][]string{}}
-	if url != "" {
-		go func() {
-			tick := time.NewTicker(15 * time.Second)
-			for {
-				select {
-				case <-a.kick:
-				case <-tick.C:
-				}
-				a.flush()
-			}
-		}()
+func newAlerter(l *slog.Logger) *alerter {
+	return &alerter{l: l, kick: make(chan struct{}, 1), quiet: map[string]time.Time{}}
+}
+
+func (a *alerter) channel(name string, send func(kind, text string) error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.channels = append(a.channels, &channel{name, send, map[string]time.Time{}, map[string][]string{}})
+}
+
+func (a *alerter) run() {
+	tick := time.NewTicker(15 * time.Second)
+	for {
+		select {
+		case <-a.kick:
+		case <-tick.C:
+		}
+		a.flush()
 	}
-	return a
 }
 
 // add reports msg, unless the same message was reported within the last quiet.
@@ -65,11 +72,10 @@ func (a *alerter) add(kind, msg string, quiet time.Duration) {
 	}
 	a.quiet[msg] = now.Add(quiet)
 	a.l.Info("alert", "kind", kind, "text", msg)
-	if a.url == "" {
-		return
-	}
-	if len(a.pending[kind]) < 1000 {
-		a.pending[kind] = append(a.pending[kind], msg)
+	for _, c := range a.channels {
+		if len(c.pending[kind]) < 1000 {
+			c.pending[kind] = append(c.pending[kind], msg)
+		}
 	}
 	select {
 	case a.kick <- struct{}{}:
@@ -77,46 +83,55 @@ func (a *alerter) add(kind, msg string, quiet time.Duration) {
 	}
 }
 
-// flush sends what is due. Only the goroutine in newAlerter calls it.
+// flush sends what is due. Only run calls it.
 func (a *alerter) flush() {
-	now := time.Now()
-	due := map[string][]string{}
 	a.mu.Lock()
-	for kind, msgs := range a.pending {
-		if len(msgs) > 0 && !now.Before(a.next[kind]) {
-			due[kind] = msgs
-			a.pending[kind] = nil
-			a.next[kind] = now.Add(notifyEvery)
-		}
-	}
+	channels := a.channels
 	a.mu.Unlock()
-	for kind, msgs := range due {
-		text := strings.Join(msgs[:min(len(msgs), 5)], "\n")
-		if len(msgs) > 5 {
-			text += fmt.Sprintf("\n...and %d more. See the dashboard.", len(msgs)-5)
+	for _, c := range channels {
+		now := time.Now()
+		due := map[string][]string{}
+		a.mu.Lock()
+		for kind, msgs := range c.pending {
+			if len(msgs) > 0 && !now.Before(c.next[kind]) {
+				due[kind] = msgs
+				c.pending[kind] = nil
+				c.next[kind] = now.Add(notifyEvery)
+			}
 		}
-		if err := a.send(text); err != nil {
-			log.Printf("notification failed, will retry: %v", err)
-			a.mu.Lock()
-			a.pending[kind] = append(msgs, a.pending[kind]...)
-			a.next[kind] = time.Now().Add(time.Minute)
-			a.mu.Unlock()
+		a.mu.Unlock()
+		for kind, msgs := range due {
+			text := strings.Join(msgs[:min(len(msgs), 5)], "\n")
+			if len(msgs) > 5 {
+				text += fmt.Sprintf("\n...and %d more. See the dashboard.", len(msgs)-5)
+			}
+			if err := c.send(kind, text); err != nil {
+				log.Printf("%s notification failed, will retry: %v", c.name, err)
+				a.mu.Lock()
+				c.pending[kind] = append(msgs, c.pending[kind]...)
+				c.next[kind] = time.Now().Add(time.Minute)
+				a.mu.Unlock()
+			}
 		}
 	}
 }
 
 var client = &http.Client{Timeout: 15 * time.Second}
 
-func (a *alerter) send(text string) error {
-	resp, err := client.Post(a.url, "text/plain; charset=utf-8", strings.NewReader(a.host+": "+text))
-	if err != nil {
-		return err
+// ntfy posts alerts to an ntfy topic.
+func ntfy(url string) func(kind, text string) error {
+	host, _ := os.Hostname()
+	return func(_, text string) error {
+		resp, err := client.Post(url, "text/plain; charset=utf-8", strings.NewReader(host+": "+text))
+		if err != nil {
+			return err
+		}
+		resp.Body.Close()
+		if resp.StatusCode >= 300 {
+			return errors.New(resp.Status)
+		}
+		return nil
 	}
-	resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		return errors.New(resp.Status)
-	}
-	return nil
 }
 
 // logFile is an append-only file that can't fill the disk.

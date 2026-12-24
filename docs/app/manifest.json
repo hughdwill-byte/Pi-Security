@@ -1,0 +1,15 @@
+{
+  "id": "./",
+  "name": "Home watch",
+  "short_name": "Home watch",
+  "description": "What your security Pi has seen",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#15283b",
+  "theme_color": "#15283b",
+  "icons": [
+    {"src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+    {"src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}
+  ]
+}

@@ -9,6 +9,11 @@ itself. It runs happily next to [Pi-hole](https://pi-hole.net).
   <img src="docs/dashboard-light.png" alt="Dashboard showing recent alerts, the devices on the network with a button to confirm each one, and login attempts caught by the traps">
 </picture>
 
+It also has a [phone and computer app](docs/guide.md#phone-app) with notifications, which works
+away from home:
+
+<img src="docs/app-phone.png" alt="Three phone screens of the app: the home screen with a 24-hour timeline of alerts, the traps section in orange and the Pi-hole section in green">
+
 <sub>Made-up sample data, using addresses reserved for documentation.</sub>
 
 ## What it does
@@ -20,6 +25,7 @@ itself. It runs happily next to [Pi-hole](https://pi-hole.net).
 | **Infected devices** | One of your devices looked up a known malware or scam site | [Infected devices](docs/guide.md#infected-devices) |
 | **Router check** | Your router's hardware changed, or something is impersonating it | [Router check](docs/guide.md#router-check) |
 | **Real logins** | Someone logged in to the Pi itself | [Real logins](docs/guide.md#real-logins) |
+| **Phone app** | All of these, with charts for every part, wherever you are | [Phone app](docs/guide.md#phone-app) |
 | **Weekly check-up** | A summary, plus risky services your devices leave open | [Weekly check-up](docs/guide.md#weekly-check-up) |
 | **Offline alert** | The Pi lost power or internet (optional) | [Offline alert](docs/guide.md#offline-alert) |
 | **Locked-down Pi** | Nothing: it updates itself, refuses passwords and firewalls the Pi (optional) | [Locking down the Pi](docs/guide.md#locking-down-the-pi) |
@@ -40,6 +46,7 @@ flowchart LR
     L --> D[Dashboard<br>port 8080]
     T --> A[ntfy] --> P[Your phone]
     W --> A
+    L -->|encrypted| APP[Phone app]
 ```
 
 | File | What it does |
@@ -48,6 +55,8 @@ flowchart LR
 | [`traps.go`](traps.go) | The Telnet, file sharing and camera traps |
 | [`watch.go`](watch.go) | Devices, router, malware lookups, logins and the weekly check-up |
 | [`alert.go`](alert.go) | Phone alerts, and a log that can't fill the memory card |
+| [`app.go`](app.go), [`stats.go`](stats.go), [`push.go`](push.go) | The Pi's side of the phone app: encrypted link, numbers and notifications |
+| [`docs/app`](docs/app) | The phone app: a plain web page on GitHub Pages |
 | [`dashboard.html`](dashboard.html) | The live page: plain HTML, CSS and JavaScript, built into the program |
 | [`setup.sh`](setup.sh) | Installs or updates everything, without risking a lockout |
 | [`harden.sh`](harden.sh) | Optional: updates, key-only logins and a firewall |
@@ -101,7 +110,7 @@ You need a Pi running 64-bit Raspberry Pi OS that you can log in to over SSH, an
 7. **Confirm your devices.** For the first hour it learns quietly. Then open the dashboard and
    press **It's mine** next to each device you recognise.
 
-8. **Optional:** [lock down the Pi](docs/guide.md#locking-down-the-pi), add an
+8. **Optional:** connect the [phone app](docs/guide.md#phone-app), [lock down the Pi](docs/guide.md#locking-down-the-pi), add an
    [offline alert](docs/guide.md#offline-alert) or [safe browsing](docs/guide.md#safe-browsing-when-out).
 
 From now on, log in with `-p 2200`. Port 22 is a trap, so never type a real password there.
@@ -121,6 +130,7 @@ These go in `/etc/tiny-ssh-honeypot.env`, then run `sudo systemctl restart tiny-
 | `DASH_PASSWORD=...` | The dashboard password, used with any username. Without one, it only opens on the Pi itself. |
 | `NTFY_URL=https://ntfy.sh/your-topic` | Where alerts go. Anyone who knows the topic can read them, so keep it long and random. |
 | `HEARTBEAT_URL=https://...` | An address to contact every five minutes, for the [offline alert](docs/guide.md#offline-alert). |
+| `APP_URL=https://...` | Your own copy of the phone app, if you don't want to use this repo's. |
 | `OFF=checkup,router` | Turns features off: `traps`, `devices`, `threats`, `router`, `logins`, `checkup`. |
 
 ## Design choices
@@ -136,7 +146,9 @@ These go in `/etc/tiny-ssh-honeypot.env`, then run `sudo systemctl restart tiny-
   flood on a development machine, the SSH trap refused 39,000 logins and peaked at 33 MB.
 - **It admits when it's blind.** If a check stops working, the dashboard and the weekly summary say so.
 - **Setup proves you can get back in** before it changes SSH or the firewall for good.
-- **Alerts go through ntfy.sh,** a public service. They include device names and blocked sites,
+- **The phone app can't be read on the way.** The Pi encrypts everything with a key that only
+  your devices have. GitHub hosts an empty page, and the relay only sees scrambled text.
+- **Plain ntfy alerts go through ntfy.sh,** a public service. They include device names and blocked sites,
   but never passwords. You can [run your own](https://docs.ntfy.sh/install/) instead.
 
 ## Just the SSH trap

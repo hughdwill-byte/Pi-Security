@@ -109,12 +109,14 @@ var dashboardHTML []byte
 // dashboard serves the page and the raw log. The log holds passwords, so with no
 // dashboard password only loopback Host names are answered: that blocks DNS
 // rebinding and accidental exposure. With one, any host works but must log in.
-func dashboard(logPath, password string, st *state) http.Handler {
+func dashboard(logPath, password string, st *state, phones *app) http.Handler {
 	mux := http.NewServeMux()
 	if st != nil {
 		mux.HandleFunc("GET /network", st.serveNetwork)
 		// Browsers attach the saved password to other sites' requests too, so refuse those.
-		mux.Handle("POST /network", http.NewCrossOriginProtection().Handler(http.HandlerFunc(st.nameDevice)))
+		same := http.NewCrossOriginProtection()
+		mux.Handle("POST /network", same.Handler(http.HandlerFunc(st.nameDevice)))
+		mux.Handle("/app", same.Handler(phones))
 	}
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -172,25 +174,38 @@ func main() {
 	}
 	l := slog.New(slog.NewJSONHandler(f, nil))
 	log.Printf("honeypot on %s, logging to %s", ln.Addr(), *logPath)
-	al := newAlerter(os.Getenv("NTFY_URL"), l)
+	al := newAlerter(l)
+	if u := os.Getenv("NTFY_URL"); u != "" {
+		al.channel("ntfy", ntfy(u))
+	}
 	var st *state
+	var phones *app
 	if *watching {
 		off := strings.FieldsFunc(os.Getenv("OFF"), func(r rune) bool { return r == ',' || r == ' ' })
 		if st, err = loadState("network.json"); err != nil {
 			log.Fatal(err)
 		}
+		if phones, err = loadApp("app.json", os.Getenv("APP_URL"), os.Getenv("NTFY_URL")); err != nil {
+			log.Printf("phone app: %v", err)
+		}
+		phones.st, phones.stats = st, st.snapshots(*logPath, off)
+		al.channel("app", phones.alert)
+		phones.mu.Lock()
+		phones.start()
+		phones.mu.Unlock()
 		if !slices.Contains(off, "traps") {
 			startTraps(l, al)
 		}
 		go st.watch(al, *logPath, off, os.Getenv("HEARTBEAT_URL"))
 	}
+	go al.run()
 	if *httpAddr != "" {
 		web, err := net.Listen("tcp", *httpAddr)
 		if err != nil {
 			log.Fatal(err)
 		}
 		log.Printf("dashboard on http://%s", web.Addr())
-		go func() { log.Fatal(http.Serve(web, dashboard(*logPath, os.Getenv("DASH_PASSWORD"), st))) }()
+		go func() { log.Fatal(http.Serve(web, dashboard(*logPath, os.Getenv("DASH_PASSWORD"), st, phones))) }()
 	}
 	cfg := newConfig(key, l)
 	log.Fatal(serve(ln, "SSH", l, al, func(c net.Conn) {
