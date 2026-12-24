@@ -19,6 +19,9 @@ ssh -p 2222 root@localhost
 
 ## Run it on a server (Ubuntu 24.04 or Debian 12)
 
+Needs Go 1.21 or newer. Debian 12's own package is too old, so use the
+[official download](https://go.dev/dl/) there.
+
 The honeypot takes port 22, so your real SSH moves to 2200 first.
 **Keep your current SSH session open until step 2 works, or you can lock yourself out.**
 
@@ -56,6 +59,21 @@ The honeypot takes port 22, so your real SSH moves to 2200 first.
 
 The dashboard has no login. It only answers on localhost, so use the tunnel rather
 than opening port 8080.
+
+## Run it on a Raspberry Pi at home
+
+Leave the Pi's real SSH on port 22 and skip steps 1 and 2 above. Run the honeypot on 2222:
+
+```bash
+go build
+sudo install tiny-ssh-honeypot /usr/local/bin/
+sed 's/-addr :22$/-addr :2222/' tiny-ssh-honeypot.service | sudo tee /etc/systemd/system/tiny-ssh-honeypot.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now tiny-ssh-honeypot
+```
+
+To attract internet traffic, forward **external port 22 to the Pi's port 2222** on your
+router. Never forward to the Pi's port 22: that is the real SSH.
 
 ## Good to know
 
