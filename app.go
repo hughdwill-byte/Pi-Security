@@ -270,19 +270,30 @@ func (a *app) direct(w http.ResponseWriter, r *http.Request) {
 	say(http.StatusOK, "Your Pi has it", "Go back to the app. It updates by itself in a few seconds.")
 }
 
-// home is the dashboard's address on the home network.
-func (a *app) home() string {
+// home is the dashboard's address on the home network, and through Tailscale if the Pi has it.
+func (a *app) home() (lan, tail string) {
+	if a.port == "" || a.Server != publicServer {
+		return "", ""
+	}
+	if i, err := net.InterfaceByName("tailscale0"); err == nil {
+		addrs, _ := i.Addrs()
+		for _, x := range addrs {
+			if n, ok := x.(*net.IPNet); ok && n.IP.To4() != nil {
+				tail = "http://" + net.JoinHostPort(n.IP.String(), a.port)
+			}
+		}
+	}
 	router, _, _ := strings.Cut(a.st.router(), " ")
-	if a.port == "" || router == "" || a.Server != publicServer {
-		return ""
+	if router == "" {
+		return "", tail
 	}
 	c, err := net.Dial("udp", net.JoinHostPort(router, "9")) // sends nothing, only picks the network card
 	if err != nil {
-		return ""
+		return "", tail
 	}
 	defer c.Close()
 	ip, _, _ := net.SplitHostPort(c.LocalAddr().String())
-	return "http://" + net.JoinHostPort(ip, a.port)
+	return "http://" + net.JoinHostPort(ip, a.port), tail
 }
 
 func recent(t int64, now time.Time) bool { return now.Sub(time.UnixMilli(t)).Abs() <= 10*time.Minute }
@@ -340,7 +351,7 @@ func (a *app) forget(endpoint string) {
 }
 
 func note(kind, text string) map[string]string {
-	return map[string]string{"kind": kind, "text": text[:min(len(text), 1500)]}
+	return map[string]string{"kind": kind, "text": text[:min(len(text), 1500)], "home": os.Getenv("HOME_NAME")}
 }
 
 // alert sends a notification to every phone. It fails only if no phone could be reached.
@@ -393,7 +404,8 @@ func (a *app) publish(ctx context.Context, server string, key []byte, force bool
 	a.mu.Unlock()
 
 	stats := a.stats()
-	stats["push"], stats["done"], stats["home"] = pub, done, a.home()
+	stats["push"], stats["done"] = pub, done
+	stats["home"], stats["tail"] = a.home()
 	var buf bytes.Buffer
 	z := gzip.NewWriter(&buf)
 	if err := json.NewEncoder(z).Encode(stats); err != nil {

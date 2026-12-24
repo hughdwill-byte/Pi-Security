@@ -1,10 +1,16 @@
 #!/bin/bash
 # Gives port 22 to the honeypot and moves the real SSH to 2200. Run it twice:
 # the second run must come in through port 2200, which proves you can't be locked out.
+# With a name for the house, as in "setup.sh Parents", it also connects the phone app and prints its code.
 set -euo pipefail
 cd "$(dirname "$0")"
 CONF=/etc/ssh/sshd_config.d/port.conf
 ENVFILE=/etc/tiny-ssh-honeypot.env
+NAME=${1:-}
+if [ -n "$NAME" ] && ! [[ $NAME =~ ^[A-Za-z0-9][A-Za-z0-9\ -]{0,29}$ ]]; then
+	echo "STOPPED: use only letters, numbers, spaces and hyphens in the name."
+	exit 1
+fi
 came_in_on=$(awk '{print $4}' <<<"${SSH_CONNECTION:-}")
 
 # set_ports 22 2200: make sshd use exactly these ports, or put things back and stop.
@@ -44,6 +50,10 @@ if ! sudo test -s "$ENVFILE"; then
 	printf 'DASH_PASSWORD=%s\nNTFY_URL=https://ntfy.sh/%s-%s\n' \
 		"$(openssl rand -hex 6)" "$(hostname)" "$(openssl rand -hex 8)" | sudo install -m 600 /dev/stdin "$ENVFILE"
 fi
+if [ -n "$NAME" ]; then
+	sudo sed -i '/^HOME_NAME=/d' "$ENVFILE"
+	echo "HOME_NAME=$NAME" | sudo tee -a "$ENVFILE" >/dev/null
+fi
 if ! command -v sqlite3 >/dev/null; then # reads Pi-hole's records
 	sudo apt-get update -q && sudo apt-get install -yq sqlite3
 fi
@@ -80,3 +90,8 @@ echo "ALL DONE on $(hostname)"
 echo "  Real SSH:       ssh -p 2200 $USER@$(hostname)"
 echo "  Dashboard:      http://$(hostname):8080 (any username)"
 sudo sed -n 's/^DASH_PASSWORD=/  Password:       /p; s|^NTFY_URL=https://ntfy.sh/|  Alert topic:    |p' "$ENVFILE"
+if [ -n "$NAME" ]; then
+	code=$(sudo sed -n 's/^DASH_PASSWORD=\(.*\)/user = "x:\1"/p' "$ENVFILE" | curl -s -m 10 -K - -d do=pair http://localhost:8080/app |
+		sed -n 's/.*"code":"\([^"]*\)".*/\1/p') || true
+	echo "  Phone app code: ${code:-not available, press Connect a device on the dashboard}"
+fi

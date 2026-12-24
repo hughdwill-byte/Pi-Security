@@ -177,6 +177,13 @@ func TestLogStats(t *testing.T) {
 	}
 }
 
+func TestNoteNamesTheHouse(t *testing.T) {
+	t.Setenv("HOME_NAME", "Parents")
+	if n := note("trap", "x"); n["home"] != "Parents" {
+		t.Error(n)
+	}
+}
+
 // With ntfy.sh, phones send by opening a link to the Pi.
 func TestDirect(t *testing.T) {
 	st, _ := loadState(filepath.Join(t.TempDir(), "network.json"))

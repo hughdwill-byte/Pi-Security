@@ -37,6 +37,7 @@ main { padding-bottom: calc(76px + env(safe-area-inset-bottom)); outline: none }
 .band { background: var(--c); color: #fff; padding: calc(20px + env(safe-area-inset-top)) 20px 24px }
 .band > * { max-width: 1040px; margin-inline: auto }
 .band .top { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: .9375rem }
+.band .top select { font: inherit; font-weight: 600; font-size: 1rem; color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 8px; padding: 8px 10px; min-width: 0; max-width: 60% } .band .top option { color: #15283b; background: #fff }
 .band .top button { background: none; border: 0; padding: 6px 0; text-align: right }
 .band h1 { font-size: clamp(1.9rem, 7vw, 3rem); font-weight: 750; line-height: 1.08; letter-spacing: -.015em; margin-top: 20px; max-width: none; text-wrap: balance }
 .band .sub { margin-top: 8px; font-size: 1.0625rem; opacity: .92 }

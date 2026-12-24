@@ -178,9 +178,20 @@ itself, every alert from the past week, and notifications. It works away from ho
 Press **Turn on notifications**, then **Send to your Pi**. A test notification should follow. If you
 also use the ntfy app, you'll get each alert twice, so you can unsubscribe there.
 
-**Sending something to the Pi** only works at home. Turning on notifications, naming a device and
+**Sending something to the Pi** only works at home, or anywhere if the Pi and your phone both have
+[Tailscale](#safe-browsing-when-out). Turning on notifications, naming a device and
 looking closer all wait in a bar at the bottom of the app until you press **Send to your Pi** on
 your home Wi-Fi. One press sends everything that is waiting.
+
+**More than one house.** Put a Pi in each and give it a name when you run the setup. It then also
+prints the code for the app:
+
+```bash
+bash honeypot/setup.sh "Beach house"
+```
+
+In the app, open **The Pi**, press **Add another house** and paste the code. Switch houses at the top
+of the page. Turn on notifications once for each house: they start with its name.
 
 **How it works.** The page on GitHub is empty until it's paired. The Pi encrypts its numbers with
 the key in your code and leaves them on an ntfy server every 10 minutes and after each alert, where

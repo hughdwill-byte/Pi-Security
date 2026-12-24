@@ -204,6 +204,7 @@ func (s *state) snapshots(logPath string, off []string) func() map[string]any {
 	var pihole map[string]any
 	var next time.Time
 	host, _ := os.Hostname()
+	host = cmp.Or(os.Getenv("HOME_NAME"), host)
 	return func() map[string]any {
 		mu.Lock()
 		defer mu.Unlock()

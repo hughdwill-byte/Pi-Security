@@ -45,22 +45,31 @@ const colours = (e, name) => { e.style.setProperty('--c', `var(--${name})`); e.s
 
 const store = {get: k => { try { return localStorage.getItem('homewatch-' + k) } catch { return null } },
   set: (k, v) => { try { v == null ? localStorage.removeItem('homewatch-' + k) : localStorage.setItem('homewatch-' + k, v) } catch {} }}
+// The houses this device can see. Each keeps its own data under its id. The first has none, so
+// what was saved before there could be several still works.
+let homes = JSON.parse(store.get('homes') ?? 'null') ?? (store.get('code') ? [{id: '', code: store.get('code')}] : [])
+let home = homes.find(h => h.id === store.get('at')) ?? homes[0]
+const mine = key => home.id ? `${key}-${home.id}` : key
+const saveHomes = () => { store.set('homes', JSON.stringify(homes)); store.set('code') }
 const CODE = /^([\w-]{43})(?:@(https:\/\/[\w.:-]+|http:\/\/localhost:\d+))?$/
 const text = new TextEncoder()
 const unb64 = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
 const tob64 = b => btoa(Array.from(b, c => String.fromCharCode(c)).join('')).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 let link, source, data, demo = false, silent = false, waiting = 0, lastTouch = Date.now()
 
-async function connect(code) {
+async function connect() {
+  const h = home, code = h.code
   const [, k, server = 'https://ntfy.sh'] = code.match(CODE), raw = unb64(k)
   const topic = async dir => {
     const h = await crypto.subtle.digest('SHA-256', new Uint8Array([...text.encode(`topic ${dir} `), ...raw]))
     return `${server}/pi-` + Array.from(new Uint8Array(h).slice(0, 16), b => b.toString(16).padStart(2, '0')).join('')
   }
-  link = {server, key: await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']), up: await topic('to-pi'), down: await topic('to-app')}
+  const l = {server, key: await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']), up: await topic('to-pi'), down: await topic('to-app')}
+  if (h !== home) return // switched houses meanwhile
+  link = l
   outbox()
   source?.close()
-  source = new EventSource(link.down + '/sse?since=latest')
+  const from = source = new EventSource(link.down + '/sse?since=latest')
   source.onmessage = async e => {
     try {
       const m = JSON.parse(e.data)
@@ -72,11 +81,12 @@ async function connect(code) {
         body = await r.text()
       }
       const b = unb64(body.trim())
-      const zipped = await crypto.subtle.decrypt({name: 'AES-GCM', iv: b.slice(0, 12), additionalData: text.encode('to-app')}, link.key, b.slice(12))
+      const zipped = await crypto.subtle.decrypt({name: 'AES-GCM', iv: b.slice(0, 12), additionalData: text.encode('to-app')}, l.key, b.slice(12))
       const fresh = JSON.parse(await new Response(new Blob([zipped]).stream().pipeThrough(new DecompressionStream('gzip'))).text())
-      if (data && !demo && fresh.t < data.t) return
+      if (from !== source || data && fresh.t < data.t) return
       data = fresh; silent = false; clearTimeout(waiting); waiting = 0
-      store.set('last', JSON.stringify(data))
+      store.set(mine('last'), JSON.stringify(data))
+      if (h.name !== data.host) { h.name = data.host; saveHomes() }
       render(); outbox()
     } catch (err) { console.warn('Skipped a message', err) }
   }
@@ -84,27 +94,30 @@ async function connect(code) {
 }
 
 // ntfy.sh doesn't let web pages send. With it, messages wait here until the person opens a link
-// that carries them to the Pi, which works at home. The Pi confirms by sending 'done'.
+// that carries them to the Pi, which works at home or through Tailscale. The Pi confirms by sending 'done'.
 const LABELS = {subscribe: 'notifications', look: 'a closer look', name: 'a name'}
 const viaLink = () => link.server === 'https://ntfy.sh'
-let pending = JSON.parse(store.get('pending') ?? '[]')
+let pending = []
 async function sealed(content) {
   const iv = crypto.getRandomValues(new Uint8Array(12))
   const box = await crypto.subtle.encrypt({name: 'AES-GCM', iv, additionalData: text.encode('to-pi')}, link.key, text.encode(JSON.stringify(content)))
   return tob64(new Uint8Array([...iv, ...new Uint8Array(box)]))
 }
 async function outbox() {
+  const box = $('outbox'), h = home
+  if (!h || demo) return box.replaceChildren()
   pending = pending.filter(p => !p.sent || p.sent > (data?.done ?? 0))
-  store.set('pending', pending.length ? JSON.stringify(pending) : null)
-  const box = $('outbox')
-  if (!pending.length || !link || !data || demo) return box.replaceChildren()
-  if (!data.home) return box.replaceChildren(el('p', 'Your Pi needs an update before the app can send to it. Install the newest version on it first.'))
-  const t = Date.now(), url = `${data.home}/do?m=${await sealed({t, list: pending.map(p => p.command)})}`
+  store.set(mine('pending'), pending.length ? JSON.stringify(pending) : null)
+  if (!pending.length || !link || !data) return box.replaceChildren()
+  if (!data.home && !data.tail) return box.replaceChildren(el('p', 'Your Pi needs an update before the app can send to it. Install the newest version on it first.'))
+  const t = Date.now(), {home: lan, tail} = data, path = '/do?m=' + await sealed({t, list: pending.map(p => p.command)})
+  if (h !== home) return
+  const go = (base, label, cls) => base && el('a', {cls, href: base + path, target: '_blank', rel: 'noreferrer', textContent: label, onclick: () => { for (const p of pending) p.sent = t; store.set(mine('pending'), JSON.stringify(pending)) }})
   const kinds = Object.entries(LABELS).map(([k, v]) => [pending.filter(p => p.command.do === k).length, v]).filter(([n]) => n).map(([n, v]) => n > 1 ? `${n} × ${v.replace(/^a /, '')}` : v)
-  box.replaceChildren(el('p', {}, el('strong', `Waiting to send: ${kinds.join(', ')}. `), 'Use your home Wi-Fi.'),
-    el('a', {cls: 'btn', href: url, target: '_blank', rel: 'noreferrer', textContent: 'Send to your Pi', onclick: () => { for (const p of pending) p.sent = t; store.set('pending', JSON.stringify(pending)) }}),
+  box.replaceChildren(el('p', {}, el('strong', `Waiting to send: ${kinds.join(', ')}. `), homes.length > 1 ? `Use the Wi-Fi at ${data.host}${tail ? ', or Tailscale from anywhere' : ''}.` : 'Use your home Wi-Fi.'),
+    go(lan, 'Send to your Pi', 'btn'), go(tail, 'Send with Tailscale', 'btn quiet'),
     button('Discard', () => {
-      if (pending.some(p => p.command.do === 'subscribe')) { store.set('push'); subscribed = false; render() }
+      if (pending.some(p => p.command.do === 'subscribe')) { store.set(mine('push')); subscribed = false; render() }
       pending = []; outbox()
     }, 'btn quiet'))
 }
@@ -138,7 +151,7 @@ for (const e of ['pointerdown', 'keydown', 'scroll']) addEventListener(e, () => 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible' || !link || demo) return
   lastTouch = Date.now()
-  if (source?.readyState === 2) connect(store.get('code')); else ask()
+  if (source?.readyState === 2) connect(); else ask()
 })
 
 // ---- Notifications ----
@@ -151,16 +164,20 @@ let subscribed = false
 let worker // kept ready, because phones only allow subscribing straight after a tap
 
 async function checkPush() {
-  if (!canPush) return
-  worker = await navigator.serviceWorker.ready
-  const s = await worker.pushManager.getSubscription()
-  subscribed = !!s && Notification.permission === 'granted' && store.get('push') === s.endpoint
+  if (!canPush || !home) return
+  const h = home, w = h.id ? await navigator.serviceWorker.register('sw.js', {scope: `./${h.id}/`}) : await navigator.serviceWorker.ready
+  if (!w.active) await new Promise(done => { const n = w.installing ?? w.waiting; n.onstatechange = () => { if (n.state === 'activated') done() } })
+  const s = await w.pushManager.getSubscription()
+  if (h !== home) return
+  worker = w
+  subscribed = !!s && Notification.permission === 'granted' && store.get(mine('push')) === s.endpoint
   if (data) render()
 }
 async function turnOn() {
   if (demo) return toast('Connect your own Pi first.')
   if (!worker) return toast('The app is still starting. Try again in a few seconds.')
   const options = {userVisibleOnly: true, applicationServerKey: unb64(data.push)}
+  const h = home, w = worker
   let step = 'asking permission'
   try {
     if (Notification.permission !== 'granted') {
@@ -168,14 +185,15 @@ async function turnOn() {
       if (answer !== 'granted') return toast(answer === 'denied' ? "Notifications are blocked. Allow them for this app in your device's settings, then try again." : 'Notifications were not allowed. Tap the button again and choose Allow.')
     }
     step = 'registering this device'
-    const s = await worker.pushManager.subscribe(options).catch(async e => {
+    const s = await w.pushManager.subscribe(options).catch(async e => {
       if (e.name !== 'InvalidStateError') throw e
-      await (await worker.pushManager.getSubscription())?.unsubscribe() // left over from an earlier pairing
-      return worker.pushManager.subscribe(options)
+      await (await w.pushManager.getSubscription())?.unsubscribe() // left over from an earlier pairing
+      return w.pushManager.subscribe(options)
     })
+    if (h !== home) return toast('You switched houses. Go back and tap Turn on notifications again.')
     step = 'telling your Pi'
     await send({do: 'subscribe', sub: s.toJSON()})
-    store.set('push', s.endpoint)
+    store.set(mine('push'), s.endpoint)
     subscribed = true; render()
     toast(viaLink() ? 'One step left: tap Send to your Pi.' : 'Your Pi is sending a test notification. It should arrive within a minute.')
   } catch (e) {
@@ -185,10 +203,10 @@ async function turnOn() {
   }
 }
 async function turnOff() {
-  const s = await (await navigator.serviceWorker.ready).pushManager.getSubscription()
+  const s = await worker?.pushManager.getSubscription()
   await s?.unsubscribe() // the Pi forgets this device when its next notification is refused
   pending = pending.filter(p => p.command.do !== 'subscribe'); outbox()
-  store.set('push'); subscribed = false; render()
+  store.set(mine('push')); subscribed = false; render()
 }
 
 // ---- Pieces ----
@@ -200,8 +218,10 @@ const button = (label, onclick, cls = 'btn') => el('button', {type: 'button', te
 const panel = (title, ...kids) => el('section', {cls: 'panel'}, el('h2', title), ...kids)
 const band = (title, sub, ...kids) => {
   const status = el('button', {type: 'button', id: 'status', title: 'Get fresh numbers', onclick: () => { lastTouch = Date.now(); if (link && viaLink()) toast('Your Pi sends new numbers every 10 minutes, and after each alert.'); ask() }})
-  return el('header', {cls: 'band'}, el('div', {cls: 'top'}, el('span', demo ? 'Sample data' : data.host), status), el('h1', title), sub && el('p', {cls: 'sub', textContent: sub}), ...kids)
+  return el('header', {cls: 'band'}, el('div', {cls: 'top'}, demo ? el('span', 'Sample data') : homes.length < 2 ? el('span', data.host) : houses(), status), el('h1', title), sub && el('p', {cls: 'sub', textContent: sub}), ...kids)
 }
+const houses = () => el('select', {onchange: e => visit(homes[e.target.value]), attrs: {'aria-label': 'House'}},
+  ...homes.map((h, i) => el('option', {value: i, selected: h === home, textContent: h.name ?? 'New house'})))
 function status() {
   const s = $('status')
   if (!s) return
@@ -382,31 +402,51 @@ function pushCard() {
   if (isApple && !installed) return el('section', {cls: 'notice calm'}, el('p', 'For notifications, add this to your Home Screen: tap Share, then Add to Home Screen. Open it from there and paste your code.'), button('Copy code', copyCode))
   return null
 }
-const copyCode = () => navigator.clipboard.writeText(store.get('code')).then(() => toast('Copied. Treat it like a password.'), () => toast('Copying was blocked by the browser.'))
+const copyCode = () => navigator.clipboard.writeText(home.code).then(() => toast('Copied. Treat it like a password.'), () => toast('Copying was blocked by the browser.'))
 function settings() {
   if (demo) return null
   return panel('This device', el('p', {cls: 'muted', textContent: subscribed ? 'Notifications are on.' : 'Notifications are off.'}), el('div', {cls: 'row'},
     subscribed && button('Send a test notification', turnOn, 'btn quiet'), subscribed ? button('Turn off notifications', turnOff, 'btn quiet') : canPush && data.push && button('Turn on notifications', turnOn), button('Copy code for another device', copyCode, 'btn quiet'),
-    button('Disconnect this device', async () => { if (confirm('Disconnect this device from your Pi?')) { if (canPush && subscribed) await turnOff(); store.set('code'); store.set('last'); store.set('pending'); location.hash = ''; location.reload() } }, 'btn quiet')))
+    button('Add another house', () => { $('nav').replaceChildren(); setup() }, 'btn quiet'), button(homes.length > 1 ? `Remove ${data.host}` : 'Disconnect this device', leave, 'btn quiet')))
+}
+async function leave() {
+  if (!confirm(`Disconnect this device from ${home.name ?? 'this Pi'}?`)) return
+  if (data && canPush && subscribed) await turnOff()
+  if (home.id) await (await navigator.serviceWorker?.getRegistration(`./${home.id}/`))?.unregister()
+  for (const k of ['last', 'pending', 'push']) store.set(mine(k))
+  homes = homes.filter(h => h !== home); saveHomes(); store.set('at')
+  location.hash = ''; location.reload()
 }
 
 function setup(message) {
+  const back = homes.filter(h => h !== home || !silent)
   $('nav').replaceChildren()
   const input = el('input', {placeholder: 'Paste your code', autocomplete: 'off', spellcheck: false, attrs: {'aria-label': 'Pairing code'}})
-  $('main').replaceChildren(colours(el('header', {cls: 'band'}, el('h1', 'Connect to your Pi'), el('p', {cls: 'sub', textContent: 'See what your home security Pi has noticed, and get its alerts, wherever you are.'})), 'overview'),
+  $('main').replaceChildren(colours(el('header', {cls: 'band'}, el('h1', homes.length ? 'Add a house' : 'Connect to your Pi'), el('p', {cls: 'sub', textContent: 'See what your home security Pi has noticed, and get its alerts, wherever you are.'})), 'overview'),
     el('div', {cls: 'setup'}, message && el('p', {cls: 'notice', textContent: message}),
+      homes.length > 0 && el('div', {cls: 'row'}, ...back.map(h => button(`Open ${h.name ?? 'the other house'}`, () => visit(h), 'btn quiet')), home && silent && button(`Remove ${home.name ?? 'this house'}`, leave, 'btn quiet')),
       el('form', {onsubmit: e => { e.preventDefault(); const v = input.value.trim().split('#').at(-1); CODE.test(v) ? pair(v) : setup("That isn't a pairing code. Copy the whole code from your Pi's dashboard.") }}, input, el('button', {cls: 'btn', textContent: 'Connect'})),
       el('div', {}, el('h2', 'Where to find the code'), el('ol', {}, el('li', "At home, open your Pi's dashboard."), el('li', 'Under Phone app, press Connect a device.'), el('li', 'Copy the code and paste it here.'))),
       isApple && !installed && el('p', {cls: 'notice calm', textContent: 'On iPhone and iPad, first tap Share, then Add to Home Screen, and open the app from there. Then paste the code.'}),
       el('div', {}, button('Look around with sample data', showDemo, 'btn quiet'))))
 }
-async function pair(code) {
-  store.set('code', code); store.set('last'); pending = []; store.set('pending'); data = null
-  $('main').replaceChildren(el('p', {cls: 'boot', textContent: 'Contacting your Pi'}))
-  await connect(code)
+function pair(code) {
+  let h = homes.find(h => h.code === code)
+  if (!h) homes.push(h = {id: homes.some(h => !h.id) ? 'h' + Date.now().toString(36) : '', code})
+  saveHomes(); visit(h)
+}
+// visit shows one of the houses, starting with what this device last knew about it.
+function visit(h) {
+  home = h; store.set('at', h.id)
+  source?.close(); source = null; link = null; worker = null; subscribed = silent = demo = false
+  try { data = JSON.parse(store.get(mine('last'))) } catch { data = null }
+  try { pending = JSON.parse(store.get(mine('pending'))) ?? [] } catch { pending = [] }
+  document.activeElement?.blur(); $('outbox').replaceChildren()
+  data ? render() : ($('nav').replaceChildren(), $('main').replaceChildren(el('p', {cls: 'boot', textContent: 'Contacting your Pi'})))
+  connect(); checkPush().catch(() => {})
 }
 async function showDemo() {
-  data = await (await fetch('demo.json')).json(); demo = true
+  data = await (await fetch('demo.json')).json(); demo = true; source?.close(); source = null; outbox()
   const shift = Math.floor((now() - data.t) / 3600) * 3600 // move it to the present, in whole hours
   data.t += shift; data.hour += shift / 3600; data.checkup += shift
   for (const x of [...data.alerts, ...data.traps.recent, ...data.traps.clues]) x.t += shift
@@ -424,20 +464,18 @@ function render() {
   colours($('main'), name)
   status()
 }
-addEventListener('hashchange', () => { const h = location.hash.slice(1); if (CODE.test(h)) return start(); render(); scrollTo(0, 0); $('main').focus({preventScroll: true}) })
+addEventListener('hashchange', () => { const h = location.hash.slice(1); if (CODE.test(h) || h.includes('@')) return start(); render(); scrollTo(0, 0); $('main').focus({preventScroll: true}) })
 
 function start() {
   const h = location.hash.slice(1)
   if (CODE.test(h)) { history.replaceState(null, '', location.pathname); return pair(h) } // keep the code out of the address bar
   if (h === 'demo') return showDemo()
-  const code = store.get('code')
-  if (!code || !CODE.test(code)) return setup()
-  try { data = JSON.parse(store.get('last')) } catch {}
-  data ? render() : $('main').replaceChildren(el('p', {cls: 'boot', textContent: 'Contacting your Pi'}))
-  connect(code)
+  const [page, id] = h.split('@') // from a notification
+  if (id != null) { history.replaceState(null, '', '#' + page); home = homes.find(h => h.id === id) ?? home }
+  home ? visit(home) : setup()
 }
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js').then(checkPush).catch(() => {})
-  navigator.serviceWorker.onmessage = e => { if (e.data?.go) location.hash = e.data.go; ask() }
+  navigator.serviceWorker.onmessage = e => { if (e.data?.go) location.hash = e.data.go; else ask() }
 }
 start()
