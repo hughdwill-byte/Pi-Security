@@ -55,6 +55,7 @@ flowchart LR
 | [`traps.go`](traps.go) | The Telnet, file sharing and camera traps |
 | [`shell.go`](shell.go), [`smb.go`](smb.go) | The fake computer behind the logins, and fake file sharing |
 | [`identify.go`](identify.go) | Works out what a device is: names, maker, ping and open services |
+| [`evidence.go`](evidence.go) | Makes a report about one address that you can give to the police |
 | [`watch.go`](watch.go) | Devices, router, malware lookups, logins and the weekly check-up |
 | [`alert.go`](alert.go) | Phone alerts, and a log that can't fill the memory card |
 | [`app.go`](app.go), [`stats.go`](stats.go), [`push.go`](push.go) | The Pi's side of the phone app: encrypted link, numbers and notifications |

@@ -46,6 +46,21 @@ whoever uses it whether they were scanning the network. Some routers, antivirus 
 network apps do that harmlessly. If nobody was, disconnect the device, update or reset it, and
 change its password.
 
+**Reporting someone.** On the dashboard, under **Top addresses**, choose **Evidence**. You get a zip
+with a report to fill in, the original records, and checksums that show if they are changed later.
+The report has exact times in UTC, port numbers, everything the visitor typed or gave away, and:
+
+- **for a device in your home,** its hardware address at the time and all that is known about it
+- **for an address on the internet,** the network's owner, country and abuse contact, looked up in
+  the public registry when you download it.
+
+Give it to the police or your country's cybercrime reporting site, and send internet addresses to
+the abuse contact. Do it soon: old records make way for new ones, on the Pi and at the provider.
+
+**It can't give you a precise location.** A login attempt doesn't contain one. Someone on your Wi-Fi
+is within its range. For an internet address, only the provider knows the customer, and it will only
+tell the police. Never break into the other device to find out more: that can be a crime too.
+
 **What it can't see.** Attacks on your other devices. It only notices things that touch the Pi.
 
 ## New devices

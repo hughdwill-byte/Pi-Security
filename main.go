@@ -115,8 +115,8 @@ func serve(ln net.Listener, trap string, l *slog.Logger, al *alerter, handle fun
 		go func() {
 			defer func() { <-slots }()
 			defer c.Close()
-			l.Info("connect", "remote", c.RemoteAddr().String(), "trap", trap)
 			ip, _, _ := net.SplitHostPort(c.RemoteAddr().String())
+			l.Info("connect", "remote", c.RemoteAddr().String(), "trap", trap, "mac", arpMAC(ip)) // addresses get reused, so note who had it now
 			al.trap(ip, trap)
 			c.SetDeadline(time.Now().Add(connTimeout))
 			v := &visit{remote: c.RemoteAddr().String(), trap: trap, l: l}
@@ -148,6 +148,7 @@ func dashboard(logPath, password string, st *state, phones *app) http.Handler {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'")
 		w.Write(dashboardHTML)
 	})
+	mux.HandleFunc("GET /evidence", serveEvidence(logPath, st))
 	mux.HandleFunc("GET /log", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/x-ndjson")
 		w.Header().Set("X-Content-Type-Options", "nosniff")

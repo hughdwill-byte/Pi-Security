@@ -599,6 +599,7 @@ func (s *state) culprit(al *alerter, ip string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if d := s.Devices[mac]; d != nil {
+		al.l.Info("device", "ip", ip, "mac", mac, "name", d.Name, "profile", d.profile) // as it was then, for evidence
 		al.add("clues", "what touched your trap: "+d.describe(mac), 10*time.Minute)
 	}
 }
