@@ -176,3 +176,37 @@ func TestLogStats(t *testing.T) {
 		t.Error(l, alerts)
 	}
 }
+
+// With ntfy.sh, phones send by opening a link to the Pi.
+func TestDirect(t *testing.T) {
+	st, _ := loadState(filepath.Join(t.TempDir(), "network.json"))
+	st.Devices["a"], st.Devices["b"] = &device{}, &device{}
+	a, _ := loadApp(filepath.Join(t.TempDir(), "app.json"), "", "")
+	a.st, a.Key = st, make([]byte, 32)
+	h := dashboard("", "s3cret", st, a)
+	get := func(m string) int {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/do?m="+url.QueryEscape(m), nil))
+		return w.Code
+	}
+	msg := func(at time.Time) []byte {
+		b, _ := json.Marshal(map[string]any{"t": at.UnixMilli(), "list": []any{map[string]any{"do": "name", "mac": "a", "name": "TV"}, "junk", map[string]any{"do": "name", "mac": "b", "name": "Printer"}}})
+		return b
+	}
+	now := time.Now()
+	for name, m := range map[string]string{"nothing": "", "wrong key": seal(append(make([]byte, 31), 1), msg(now), "to-pi"),
+		"the Pi's own message": seal(a.Key, msg(now), "to-app"), "an old link": seal(a.Key, msg(now.Add(-time.Hour)), "to-pi")} {
+		if c := get(m); c < 400 || st.Devices["a"].Known {
+			t.Errorf("%s was accepted: %d", name, c)
+		}
+	}
+	if c := get(seal(a.Key, msg(now), "to-pi")); c != 200 || st.Devices["a"].Name != "TV" || st.Devices["b"].Name != "Printer" || a.done != now.UnixMilli() {
+		t.Error(c, st.Devices["a"], a.done)
+	}
+	a.mu.Lock()
+	a.Key = nil
+	a.mu.Unlock()
+	if c := get(seal(make([]byte, 32), msg(now), "to-pi")); c != 403 {
+		t.Error("accepted while unpaired", c)
+	}
+}

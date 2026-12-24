@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -29,22 +30,28 @@ import (
 
 const (
 	defaultAppURL = "https://hughdwill-byte.github.io/Pi-Security/app/"
+	publicServer  = "https://ntfy.sh"
 	maxPhones     = 20
+	updateEvery   = 10 * time.Minute
 	dailyReplies  = 180 // ntfy.sh allows 250 messages a day, and alerts need some of them
 )
 
 // app is the link to the phone app. The page itself is public and holds nothing. The Pi
 // and the paired phones talk through an ntfy server, encrypted with a key only they have.
+// ntfy.sh doesn't let web pages send, so with it the phones send straight to the Pi instead,
+// by opening a link to it at home.
 type app struct {
 	url, path string
 	st        *state
 	stats     func() map[string]any
+	port      string // of the dashboard, empty if only this computer can open it
 
 	mu     sync.Mutex
 	stop   context.CancelFunc
 	day    string // for dailyReplies
 	sent   int
 	last   time.Time
+	done   int64 // when the newest message from a phone was written
 	Server string
 	Key    []byte // shared with paired phones, empty until the first one
 	Vapid  []byte
@@ -52,7 +59,7 @@ type app struct {
 }
 
 func loadApp(path, appURL, ntfyURL string) (*app, error) {
-	a := &app{path: path, url: cmp.Or(appURL, defaultAppURL), Server: "https://ntfy.sh"}
+	a := &app{path: path, url: cmp.Or(appURL, defaultAppURL), Server: publicServer}
 	b, err := os.ReadFile(path)
 	if err == nil {
 		err = json.Unmarshal(b, a)
@@ -115,15 +122,17 @@ func (a *app) start() {
 	var ctx context.Context
 	ctx, a.stop = context.WithCancel(context.Background())
 	key, server := a.Key, a.Server
-	go func() {
-		for ctx.Err() == nil {
-			err := a.listen(ctx, server, key)
-			if ctx.Err() == nil {
-				a.st.problem("Phone app", err)
-				time.Sleep(30 * time.Second)
+	if server != publicServer {
+		go func() {
+			for ctx.Err() == nil {
+				err := a.listen(ctx, server, key)
+				if ctx.Err() == nil {
+					a.st.problem("Phone app", err)
+					time.Sleep(30 * time.Second)
+				}
 			}
-		}
-	}()
+		}()
+	}
 	go func() { // so that the app has something to show even if the Pi is off
 		for ctx.Err() == nil {
 			if err := a.publish(ctx, server, key, true); ctx.Err() == nil {
@@ -131,7 +140,7 @@ func (a *app) start() {
 			}
 			select {
 			case <-ctx.Done():
-			case <-time.After(time.Hour):
+			case <-time.After(updateEvery):
 			}
 		}
 	}()
@@ -176,6 +185,108 @@ func (a *app) listen(ctx context.Context, server string, key []byte) error {
 	return errors.New("lost the connection to " + server)
 }
 
+// update sends fresh numbers in the background, if any phone is paired.
+func (a *app) update(force bool) {
+	a.mu.Lock()
+	server, key, on := a.Server, a.Key, a.stop != nil
+	a.mu.Unlock()
+	if !on {
+		return
+	}
+	go func() {
+		if err := a.publish(context.Background(), server, key, force); err != nil {
+			log.Printf("phone app: %v", err)
+		}
+	}()
+}
+
+// direct takes messages that a phone sends by opening a link to the Pi. It needs no dashboard
+// password: only a paired phone can write one, and it stops working after 10 minutes.
+func (a *app) direct(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	key := a.Key
+	a.mu.Unlock()
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	say := func(code int, title, text string) {
+		w.WriteHeader(code)
+		fmt.Fprintf(w, `<!doctype html><meta name="viewport" content="width=device-width"><title>%[1]s</title>
+<body style="font:18px/1.5 system-ui;color-scheme:light dark;max-width:30em;margin:15vh auto;padding:0 24px"><h1>%[1]s</h1><p>%[2]s`, title, text)
+	}
+	var plain []byte
+	err := errors.New("not paired")
+	if len(key) == 32 {
+		plain, err = open(key, r.FormValue("m"), "to-pi")
+	}
+	var c struct {
+		T    int64
+		List []json.RawMessage
+	}
+	if err == nil {
+		err = json.Unmarshal(plain, &c)
+	}
+	if err != nil {
+		say(http.StatusForbidden, "That didn't work", "This device isn't connected to this Pi any more. Connect it again from the Pi's dashboard.")
+		return
+	}
+	now := time.Now()
+	if !recent(c.T, now) {
+		say(http.StatusBadRequest, "That link is too old", "Go back to the app and send it again. If this keeps happening, check that the time is right on the Pi and this device.")
+		return
+	}
+	var slow [][]byte
+	for _, raw := range c.List[:min(len(c.List), 100)] {
+		var m map[string]any
+		if json.Unmarshal(raw, &m) != nil {
+			continue
+		}
+		m["t"] = c.T
+		b, _ := json.Marshal(m)
+		if m["do"] != "name" {
+			slow = append(slow, b)
+		} else if err := a.command(b, now); err != nil {
+			log.Printf("phone app: %v", err)
+		}
+	}
+	a.mu.Lock()
+	a.done = max(a.done, c.T)
+	a.mu.Unlock()
+	go func() {
+		a.update(true) // tells the app that it arrived
+		var wg sync.WaitGroup
+		for _, b := range slow {
+			wg.Go(func() {
+				if err := a.command(b, now); err != nil {
+					log.Printf("phone app: %v", err)
+				}
+			})
+		}
+		wg.Wait()
+		if len(slow) > 0 {
+			a.update(true)
+		}
+	}()
+	say(http.StatusOK, "Your Pi has it", "Go back to the app. It updates by itself in a few seconds.")
+}
+
+// home is the dashboard's address on the home network.
+func (a *app) home() string {
+	router, _, _ := strings.Cut(a.st.router(), " ")
+	if a.port == "" || router == "" || a.Server != publicServer {
+		return ""
+	}
+	c, err := net.Dial("udp", net.JoinHostPort(router, "9")) // sends nothing, only picks the network card
+	if err != nil {
+		return ""
+	}
+	defer c.Close()
+	ip, _, _ := net.SplitHostPort(c.LocalAddr().String())
+	return "http://" + net.JoinHostPort(ip, a.port)
+}
+
+func recent(t int64, now time.Time) bool { return now.Sub(time.UnixMilli(t)).Abs() <= 10*time.Minute }
+
 // command does what a paired phone asked. Every command is also a request for fresh numbers.
 func (a *app) command(plain []byte, now time.Time) error {
 	var c struct {
@@ -188,7 +299,7 @@ func (a *app) command(plain []byte, now time.Time) error {
 		return err
 	}
 	// A copied message can be sent again for 10 minutes, but repeating any of these does nothing new.
-	if d := now.Sub(time.UnixMilli(c.T)); d.Abs() > 10*time.Minute {
+	if !recent(c.T, now) {
 		return errors.New("ignored an old message: is the time right on the Pi and the phone?")
 	}
 	switch c.Do {
@@ -255,22 +366,24 @@ func (a *app) alert(kind, text string) error {
 		last = nil
 	}
 	a.st.problem("Notifications", last)
+	a.update(false)
 	return last
 }
 
-// publish sends the current numbers to the phones. Replies are limited, the hourly update isn't.
-func (a *app) publish(ctx context.Context, server string, key []byte, hourly bool) error {
+// publish sends the current numbers to the phones. Forced and regular updates aren't limited.
+func (a *app) publish(ctx context.Context, server string, key []byte, force bool) error {
 	now := time.Now()
 	a.mu.Lock()
 	if day := now.Format(time.DateOnly); day != a.day {
 		a.day, a.sent = day, 0
 	}
-	if !hourly && (now.Sub(a.last) < 5*time.Second || a.sent >= dailyReplies) {
+	if !force && (now.Sub(a.last) < 5*time.Second || a.sent >= dailyReplies) {
 		a.mu.Unlock()
 		return nil
 	}
 	a.last = now
 	a.sent++
+	done := a.done
 	pub := ""
 	if k, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), a.Vapid); err == nil {
 		if p, err := k.PublicKey.Bytes(); err == nil {
@@ -280,7 +393,7 @@ func (a *app) publish(ctx context.Context, server string, key []byte, hourly boo
 	a.mu.Unlock()
 
 	stats := a.stats()
-	stats["push"] = pub
+	stats["push"], stats["done"], stats["home"] = pub, done, a.home()
 	var buf bytes.Buffer
 	z := gzip.NewWriter(&buf)
 	if err := json.NewEncoder(z).Encode(stats); err != nil {
@@ -326,7 +439,7 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			code := b64.EncodeToString(a.Key)
-			if a.Server != "https://ntfy.sh" {
+			if a.Server != publicServer {
 				code += "@" + a.Server
 			}
 			out["code"], out["link"] = code, a.url+"#"+code

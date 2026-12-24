@@ -155,6 +155,10 @@ func dashboard(logPath, password string, st *state, phones *app) http.Handler {
 		http.ServeFile(w, r, logPath) // handles the page's Range requests
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if phones != nil && r.Method == "GET" && r.URL.Path == "/do" {
+			phones.direct(w, r) // checks for itself that a paired phone wrote it
+			return
+		}
 		if password != "" {
 			_, got, _ := r.BasicAuth() // any username
 			g, p := sha256.Sum256([]byte(got)), sha256.Sum256([]byte(password))
@@ -213,6 +217,9 @@ func main() {
 		}
 		if phones, err = loadApp("app.json", os.Getenv("APP_URL"), os.Getenv("NTFY_URL")); err != nil {
 			log.Printf("phone app: %v", err)
+		}
+		if host, port, err := net.SplitHostPort(*httpAddr); err == nil && host != "127.0.0.1" && host != "localhost" && host != "::1" {
+			phones.port = port
 		}
 		al.who = st.who
 		if !slices.Contains(off, "identify") {

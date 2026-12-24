@@ -175,21 +175,27 @@ itself, every alert from the past week, and notifications. It works away from ho
 - **Android:** open the link, then choose **Add to Home screen** in the browser's menu.
 - **Computer:** open the link, or paste the code. Most browsers can also install it.
 
-Press **Turn on notifications** in the app. The Pi sends a test one straight away. If you also use
-the ntfy app, you'll get each alert twice, so you can unsubscribe there.
+Press **Turn on notifications**, then **Send to your Pi**. A test notification should follow. If you
+also use the ntfy app, you'll get each alert twice, so you can unsubscribe there.
+
+**Sending something to the Pi** only works at home. Turning on notifications, naming a device and
+looking closer all wait in a bar at the bottom of the app until you press **Send to your Pi** on
+your home Wi-Fi. One press sends everything that is waiting.
 
 **How it works.** The page on GitHub is empty until it's paired. The Pi encrypts its numbers with
-the key in your code and leaves them on an ntfy server, where the app picks them up. The app asks
-for new ones while you're looking at it, and the Pi leaves a set every hour. Notifications go from
-the Pi to Apple, Google or Mozilla, encrypted so that only your phone can read them.
+the key in your code and leaves them on an ntfy server every 10 minutes and after each alert, where
+the app picks them up. Notifications go from the Pi to Apple, Google or Mozilla, encrypted so that
+only your phone can read them. In the other direction, the button opens a link to the Pi that holds
+an encrypted message, because ntfy.sh
+[doesn't let web pages send](https://blog.ntfy.sh/2026/12/16/abuse-cross-site-publishing/). With your
+own ntfy server in `NTFY_URL`, the app sends through that instead, from anywhere.
 
 **Keep the code private.** Anyone who has it can see your devices, alerts and the passwords tried
 on the traps, and can name devices or look closer at them. They can't log in to the Pi or change anything else. If a phone
 is lost, press **Disconnect all devices** on the dashboard and connect the others again.
 
 **What it can't do.** It needs the Pi to be online: if not, it shows the last numbers and when they
-are from. The relay allows 250 messages a day, so after hours of constant use it only updates
-hourly. Anyone who can change the page on GitHub could read your code, so protect that account
+are from. Anyone who can change the page on GitHub could read your code, so protect that account
 with two-step login, or host your own copy: turn on GitHub Pages for the `docs` folder of your
 fork and set `APP_URL`.
 

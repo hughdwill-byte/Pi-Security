@@ -98,6 +98,12 @@ func (s *state) save() {
 	}
 }
 
+func (s *state) router() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Router
+}
+
 func (s *state) problem(check string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

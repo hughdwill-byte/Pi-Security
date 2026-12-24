@@ -58,6 +58,7 @@ async function connect(code) {
     return `${server}/pi-` + Array.from(new Uint8Array(h).slice(0, 16), b => b.toString(16).padStart(2, '0')).join('')
   }
   link = {server, key: await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']), up: await topic('to-pi'), down: await topic('to-app')}
+  outbox()
   source?.close()
   source = new EventSource(link.down + '/sse?since=latest')
   source.onmessage = async e => {
@@ -76,27 +77,58 @@ async function connect(code) {
       if (data && !demo && fresh.t < data.t) return
       data = fresh; silent = false; clearTimeout(waiting); waiting = 0
       store.set('last', JSON.stringify(data))
-      render()
+      render(); outbox()
     } catch (err) { console.warn('Skipped a message', err) }
   }
   ask()
 }
 
+// ntfy.sh doesn't let web pages send. With it, messages wait here until the person opens a link
+// that carries them to the Pi, which works at home. The Pi confirms by sending 'done'.
+const LABELS = {subscribe: 'notifications', look: 'a closer look', name: 'a name'}
+const viaLink = () => link.server === 'https://ntfy.sh'
+let pending = JSON.parse(store.get('pending') ?? '[]')
+async function sealed(content) {
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const box = await crypto.subtle.encrypt({name: 'AES-GCM', iv, additionalData: text.encode('to-pi')}, link.key, text.encode(JSON.stringify(content)))
+  return tob64(new Uint8Array([...iv, ...new Uint8Array(box)]))
+}
+async function outbox() {
+  pending = pending.filter(p => !p.sent || p.sent > (data?.done ?? 0))
+  store.set('pending', pending.length ? JSON.stringify(pending) : null)
+  const box = $('outbox')
+  if (!pending.length || !link || !data || demo) return box.replaceChildren()
+  if (!data.home) return box.replaceChildren(el('p', 'Your Pi needs an update before the app can send to it. Install the newest version on it first.'))
+  const t = Date.now(), url = `${data.home}/do?m=${await sealed({t, list: pending.map(p => p.command)})}`
+  const kinds = Object.entries(LABELS).map(([k, v]) => [pending.filter(p => p.command.do === k).length, v]).filter(([n]) => n).map(([n, v]) => n > 1 ? `${n} × ${v.replace(/^a /, '')}` : v)
+  box.replaceChildren(el('p', {}, el('strong', `Waiting to send: ${kinds.join(', ')}. `), 'Use your home Wi-Fi.'),
+    el('a', {cls: 'btn', href: url, target: '_blank', rel: 'noreferrer', textContent: 'Send to your Pi', onclick: () => { for (const p of pending) p.sent = t; store.set('pending', JSON.stringify(pending)) }}),
+    button('Discard', () => {
+      if (pending.some(p => p.command.do === 'subscribe')) { store.set('push'); subscribed = false; render() }
+      pending = []; outbox()
+    }, 'btn quiet'))
+}
+setInterval(outbox, 120e3) // the link works for 10 minutes
+
 async function send(command) {
   if (demo) return toast('This is sample data, so nothing was changed.')
-  const iv = crypto.getRandomValues(new Uint8Array(12))
-  const box = await crypto.subtle.encrypt({name: 'AES-GCM', iv, additionalData: text.encode('to-pi')}, link.key, text.encode(JSON.stringify({t: Date.now(), ...command})))
-  const r = await fetch(link.up, {method: 'POST', body: tob64(new Uint8Array([...iv, ...new Uint8Array(box)])), headers: {Firebase: 'no'}})
+  if (viaLink()) {
+    pending = pending.filter(p => p.command.do !== command.do || p.command.mac !== command.mac)
+    pending.push({command})
+    return outbox()
+  }
+  const r = await fetch(link.up, {method: 'POST', body: await sealed({t: Date.now(), ...command}), headers: {Firebase: 'no'}})
   if (!r.ok) throw Error(r.status)
 }
 
 // ask gets fresh numbers. If none come, the page says how old the ones on screen are.
 async function ask() {
   if (!link || demo) return
+  if (viaLink() && data) return status() // the Pi sends by itself
   clearTimeout(waiting)
   waiting = setTimeout(() => { waiting = 0; silent = true; render() }, 25000)
   status()
-  await send({do: 'refresh'}).catch(() => {})
+  if (!viaLink()) await send({do: 'refresh'}).catch(() => {})
 }
 setInterval(() => { // often while someone is using it, rarely when it's just left open
   if (document.visibilityState === 'visible' && (Date.now() - lastTouch < 180e3 || Date.now() / 1000 - (data?.t ?? 0) > 900)) ask()
@@ -145,7 +177,7 @@ async function turnOn() {
     await send({do: 'subscribe', sub: s.toJSON()})
     store.set('push', s.endpoint)
     subscribed = true; render()
-    toast('Your Pi is sending a test notification. It should arrive within a minute.')
+    toast(viaLink() ? 'One step left: tap Send to your Pi.' : 'Your Pi is sending a test notification. It should arrive within a minute.')
   } catch (e) {
     console.warn(e)
     toast(step === 'registering this device' && e.name === 'NotAllowedError' && Notification.permission === 'granted' ? 'Almost there. Tap Turn on notifications once more.'
@@ -154,7 +186,8 @@ async function turnOn() {
 }
 async function turnOff() {
   const s = await (await navigator.serviceWorker.ready).pushManager.getSubscription()
-  if (s) { await send({do: 'unsubscribe', sub: s.toJSON()}).catch(() => {}); await s.unsubscribe() }
+  await s?.unsubscribe() // the Pi forgets this device when its next notification is refused
+  pending = pending.filter(p => p.command.do !== 'subscribe'); outbox()
   store.set('push'); subscribed = false; render()
 }
 
@@ -166,7 +199,7 @@ function toast(message) { $('toast').textContent = message; clearTimeout(toastTi
 const button = (label, onclick, cls = 'btn') => el('button', {type: 'button', textContent: label, onclick, cls})
 const panel = (title, ...kids) => el('section', {cls: 'panel'}, el('h2', title), ...kids)
 const band = (title, sub, ...kids) => {
-  const status = el('button', {type: 'button', id: 'status', title: 'Get fresh numbers', onclick: () => { lastTouch = Date.now(); ask() }})
+  const status = el('button', {type: 'button', id: 'status', title: 'Get fresh numbers', onclick: () => { lastTouch = Date.now(); if (link && viaLink()) toast('Your Pi sends new numbers every 10 minutes, and after each alert.'); ask() }})
   return el('header', {cls: 'band'}, el('div', {cls: 'top'}, el('span', demo ? 'Sample data' : data.host), status), el('h1', title), sub && el('p', {cls: 'sub', textContent: sub}), ...kids)
 }
 function status() {
@@ -255,7 +288,7 @@ const dayOf = list => sum(list.slice(-24))
 const unknown = () => Object.values(data.devices).filter(d => !d.Known).length
 const alertsIn = name => data.alerts.filter(a => section(a) === name)
 const whose = ip => { const d = Object.values(data.devices).filter(d => d.IP === ip).sort((a, b) => b.Last.localeCompare(a.Last))[0]; return d?.Name || d?.Host || (d?.Kind ? 'Probably ' + d.Kind : '') }
-const offline = () => !demo && now() - data.t > 5400
+const offline = () => !demo && now() - data.t > 2400
 const share = () => { const t = dayOf(data.pihole.total); return t ? Math.round(100 * dayOf(data.pihole.blocked) / t) : 0 }
 
 const pages = {
@@ -308,13 +341,13 @@ const pages = {
           const input = el('input', {value: d.Name || d.Host, maxLength: 60, placeholder: 'Name', attrs: {'aria-label': `Name for ${name}`}}), go = el('button', {textContent: d.Known ? 'Rename' : "It's mine", cls: d.Known ? 'btn quiet' : 'btn'})
           const form = el('form', {onsubmit: async e => {
             e.preventDefault(); go.disabled = true
-            try { await send({do: 'name', mac, name: input.value}); if (!demo) { d.Name = input.value; d.Known = true; input.blur(); toast(`Saved as ${input.value || 'yours'}.`); render() } } catch { toast("That didn't save. Check your connection and try again.") }
+            try { await send({do: 'name', mac, name: input.value}); if (!demo) { d.Name = input.value; d.Known = true; input.blur(); toast(viaLink() ? 'Name any others, then tap Send to your Pi.' : `Saved as ${input.value || 'yours'}.`); render() } } catch { toast("That didn't save. Check your connection and try again.") }
             go.disabled = false
           }}, input, go)
           const look = button('Look closer', async () => {
             if (demo) return toast('This is sample data, so there is nothing to look at.')
-            look.disabled = true; look.textContent = 'Looking'; memory['d' + mac] = true
-            try { await send({do: 'look', mac}); toast('Your Pi is checking it now. The details update in about 20 seconds.') } catch { toast("That didn't send. Check your connection and try again."); look.disabled = false; look.textContent = 'Look closer' }
+            look.disabled = true; look.textContent = viaLink() ? 'Added' : 'Looking'; memory['d' + mac] = true
+            try { await send({do: 'look', mac}); toast(viaLink() ? 'Tap Send to your Pi. The details update about 20 seconds later.' : 'Your Pi is checking it now. The details update in about 20 seconds.') } catch { toast("That didn't send. Check your connection and try again."); look.disabled = false; look.textContent = 'Look closer' }
           }, 'btn quiet')
           const more = el('details', {open: !!memory['d' + mac], ontoggle: e => { memory['d' + mac] = e.target.open }}, el('summary', 'Details'),
             el('dl', {}, ...(d.Info ?? []).flatMap(f => [el('dt', f.K), el('dd', f.V)])),
@@ -354,7 +387,7 @@ function settings() {
   if (demo) return null
   return panel('This device', el('p', {cls: 'muted', textContent: subscribed ? 'Notifications are on.' : 'Notifications are off.'}), el('div', {cls: 'row'},
     subscribed && button('Send a test notification', turnOn, 'btn quiet'), subscribed ? button('Turn off notifications', turnOff, 'btn quiet') : canPush && data.push && button('Turn on notifications', turnOn), button('Copy code for another device', copyCode, 'btn quiet'),
-    button('Disconnect this device', async () => { if (confirm('Disconnect this device from your Pi?')) { if (canPush && subscribed) await turnOff(); store.set('code'); store.set('last'); location.hash = ''; location.reload() } }, 'btn quiet')))
+    button('Disconnect this device', async () => { if (confirm('Disconnect this device from your Pi?')) { if (canPush && subscribed) await turnOff(); store.set('code'); store.set('last'); store.set('pending'); location.hash = ''; location.reload() } }, 'btn quiet')))
 }
 
 function setup(message) {
@@ -368,7 +401,7 @@ function setup(message) {
       el('div', {}, button('Look around with sample data', showDemo, 'btn quiet'))))
 }
 async function pair(code) {
-  store.set('code', code); store.set('last'); data = null
+  store.set('code', code); store.set('last'); pending = []; store.set('pending'); data = null
   $('main').replaceChildren(el('p', {cls: 'boot', textContent: 'Contacting your Pi'}))
   await connect(code)
 }
